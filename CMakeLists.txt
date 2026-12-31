@@ -173,6 +173,11 @@ add_subdirectory(Source)
 
 if (FOUNDATION_WITH_TESTS)
     enable_testing()
+    if (NOT ANDROID)
+        add_executable(CoreJobSystemTests Source/Tests/JobSystem.cpp)
+        target_link_libraries(CoreJobSystemTests PRIVATE Foundation_Core)
+        add_test(NAME CoreJobSystem COMMAND CoreJobSystemTests)
+    endif ()
 endif()
 
 # NOTE: ImGui's SDL3 backend compiles on Android (SDL3 is built as a shared lib

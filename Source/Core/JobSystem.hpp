@@ -160,6 +160,7 @@ namespace Foundation::Core
 
         bool BeginSubmit() noexcept;
         void EndSubmit() noexcept;
+        size_t DispatchJobLimit() const noexcept;
         JobHandle CreateJobInternal(StringView name, JobPriority priority, UniquePtr<JobCallable> callable,
                                     uint32_t dependencyCount);
         void Queue(JobHandle const& job) noexcept;
@@ -250,22 +251,37 @@ namespace Foundation::Core
             if (count == 0)
                 return CreateJob(name, priority, [] {});
 
-            using Function = std::decay_t<Fn>;
-            auto sharedFunction = ConstructShared<Function>(mAllocator, std::forward<Fn>(function));
-            size_t const chunkCount = 1 + (count - 1) / step;
-            Vector<JobHandle> chunks(mAllocator);
-            chunks.reserve(chunkCount);
-            for (size_t begin = 0; begin < count; begin += step)
+            struct DispatchState
             {
-                size_t const end = std::min(begin + step, count);
-                chunks.push_back(CreateJob(
-                    name, priority,
-                    [sharedFunction, begin, end](JobContext& context)
-                    {
-                        std::invoke(*sharedFunction, begin, end, context);
-                    }));
-            }
-            return CreateJobAfter(name, priority, Span<const JobHandle>{chunks.data(), chunks.size()}, [] {});
+                std::decay_t<Fn> function;
+                Atomic<size_t> nextChunk{0};
+
+                explicit DispatchState(Fn&& fn) : function(std::forward<Fn>(fn)) {}
+            };
+            auto state = ConstructShared<DispatchState>(mAllocator, std::forward<Fn>(function));
+            size_t const chunkCount = 1 + (count - 1) / step;
+            size_t const jobCount = std::min(chunkCount, DispatchJobLimit());
+            // Keep the caller's grain size, but only retain one job per participant until the join.
+            auto run = [state, chunkCount, count, step](JobContext& context)
+            {
+                while (!context.IsCancellationRequested())
+                {
+                    size_t const chunk = state->nextChunk.fetch_add(1, std::memory_order_relaxed);
+                    if (chunk >= chunkCount)
+                        break;
+                    size_t const begin = chunk * step;
+                    size_t const end = begin + std::min(step, count - begin);
+                    std::invoke(state->function, begin, end, context);
+                }
+            };
+            if (jobCount == 1)
+                return CreateJob(name, priority, std::move(run));
+
+            Vector<JobHandle> jobs(mAllocator);
+            jobs.reserve(jobCount);
+            for (size_t i = 0; i < jobCount; ++i)
+                jobs.push_back(CreateJob(name, priority, run));
+            return CreateJobAfter(name, priority, Span<const JobHandle>{jobs.data(), jobs.size()}, [] {});
         }
 
         template <typename Fn>

@@ -392,6 +392,12 @@ namespace Foundation::Core
 
     JobSystem::~JobSystem() { Shutdown(); }
 
+    size_t JobSystem::DispatchJobLimit() const noexcept
+    {
+        // Multiple jobs need one extra slot for completion. A single job completes on its own.
+        return std::min(GetMaxConcurrency(), std::max<size_t>(1, mPool->nodes.size() - 1));
+    }
+
     bool JobSystem::BeginSubmit() noexcept
     {
         std::lock_guard lock(mSubmitMutex);
