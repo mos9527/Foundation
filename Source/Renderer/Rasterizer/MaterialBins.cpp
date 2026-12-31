@@ -40,6 +40,8 @@ void BuildMaterialPasses(Renderer* renderer, RendererResources const& gpu, Raste
     };
     if (pass.counts == kInvalidHandle)
     {
+        if (capture)
+            *capture = {.visibility = pass.visibility};
         renderer->CreatePass(
             "Visibility debug", kQueue, 0u,
             [=](PassHandle p, Renderer* r)

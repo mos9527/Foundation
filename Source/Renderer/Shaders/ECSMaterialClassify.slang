@@ -37,6 +37,15 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 group : SV_GroupID, uint lane
     {
         uint key = (id & (kVisibilityBackFace - 1)) - 1;
         uint instance = RasterTaskIndices(inTasks, key / kMeshletMaxTriangles).y;
+#ifdef VBD_STAGE
+        if (instance - globalParams.instances.offset >= globalParams.instances.count)
+        {
+            if (WaveIsFirstLane())
+                printf("[VBD] INVALID stage=%u instance=%u first=%u count=%u\n",
+                       uint(VBD_STAGE), instance, globalParams.instances.offset, globalParams.instances.count);
+            instance = globalParams.instances.offset;
+        }
+#endif
         uint index = GSLoad<GSInstance>(instances, instance).materialIndex;
         // SceneTables permits geometry without a material. Keep it pickable even with a null table.
         uint program = kRasterStandard;

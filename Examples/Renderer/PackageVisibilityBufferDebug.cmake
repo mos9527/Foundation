@@ -1,0 +1,41 @@
+# Run via the ExampleRenderer_VisbilityBufferDebug_Package target in an x64 VS developer shell.
+cmake_minimum_required(VERSION 3.26)
+file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" redist)
+file(GLOB crt_dir "${redist}/x64/Microsoft.VC*.CRT")
+file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" sdk)
+if(NOT crt_dir OR NOT EXISTS "${sdk}/Bin/VkLayer_khronos_validation.json")
+    message(FATAL_ERROR "Packaging needs the x64 Visual C++ runtime and Vulkan SDK (VCToolsRedistDir and VULKAN_SDK).")
+endif()
+
+# Archive only explicitly staged files, even if the example was previously run here.
+set(root "${probe}/portable")
+function(stage source folder)
+    get_filename_component(name "${source}" NAME)
+    set(dest "${folder}${name}")
+    file(MAKE_DIRECTORY "${root}/${folder}")
+    file(COPY_FILE "${source}" "${root}/${dest}" ONLY_IF_DIFFERENT)
+    set(files ${files} "${dest}" PARENT_SCOPE)
+endfunction()
+
+stage("${CMAKE_CURRENT_LIST_DIR}/VisibilityBufferDebug.txt" "")
+stage("${sdk}/Bin/VkLayer_khronos_validation.dll" "Layers/")
+stage("${sdk}/Bin/VkLayer_khronos_validation.json" "Layers/")
+stage("${sdk}/Licenses/LICENSE.txt" "Layers/")
+foreach(folder IN ITEMS "" "Stock/")
+    stage("${exe}" "${folder}")
+    foreach(dll IN ITEMS msvcp140 msvcp140_atomic_wait vcruntime140 vcruntime140_1)
+        stage("${crt_dir}/${dll}.dll" "${folder}")
+    endforeach()
+    foreach(shader IN ITEMS CSHiZ ECSCullInstances ECSCullMeshlets ECSMaterialArgs EPSVisibility EPSVisibility_Masked)
+        stage("${shaders}/${shader}.spv" "${folder}Data/Shaders/")
+    endforeach()
+endforeach()
+foreach(shader IN ITEMS EMSBasic EMSBasic_Masked ECSVisibilityDebug ECSMaterialClassify
+                        ECSMaterialResolve ECSMaterialResolve_Unlit)
+    stage("${probe}/${shader}.spv" "Data/Shaders/")
+    stage("${shaders}/${shader}.spv" "Stock/Data/Shaders/")
+endforeach()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf "${archive}" --format=zip -- ${files}
+    WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY)
+message(STATUS "Packaged ${archive}")

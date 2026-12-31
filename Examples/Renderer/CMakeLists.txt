@@ -66,6 +66,39 @@ target_sources(ExampleRenderer_Materials PRIVATE Materials/Scene.cpp Materials/C
 target_link_libraries(ExampleRenderer_Materials PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Materials Foundation_Shaders Shader_PostprocessBasic)
 
+if(NOT ANDROID)
+    add_example(ExampleRenderer_VisbilityBufferDebug "VisibilityBufferDebug.cpp")
+    target_link_libraries(ExampleRenderer_VisbilityBufferDebug PRIVATE Example_Renderer)
+    add_dependencies(ExampleRenderer_VisbilityBufferDebug Foundation_Shaders)
+endif()
+
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    # Keep instrumented shaders out of the renderer's normal Data/Shaders tree.
+    set(probe_dir "${CMAKE_CURRENT_BINARY_DIR}/VisibilityBufferDebug")
+    add_custom_target(ExampleRenderer_VisbilityBufferDebug_Package
+        COMMAND "${CMAKE_COMMAND}"
+            "-Dexe=$<TARGET_FILE:ExampleRenderer_VisbilityBufferDebug>"
+            "-Dshaders=${SHADER_BUILD_DIR}" "-Dprobe=${probe_dir}"
+            "-Darchive=${CMAKE_BINARY_DIR}/ExampleRenderer_VisbilityBufferDebug.zip"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/PackageVisibilityBufferDebug.cmake"
+        DEPENDS ExampleRenderer_VisbilityBufferDebug VERBATIM)
+    function(visibility_probe_shader source name stage)
+        slangc_compile(Shader_VBD_${name}
+            SOURCE "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders/${source}.slang"
+            OUTPUT_DIR "${probe_dir}" OUTPUT_NAME "${name}"
+            CAPABILITIES SPV_GOOGLE_user_type spvGroupNonUniformBallot spvGroupNonUniformArithmetic
+            DEFINES VBD_STAGE=${stage} ${ARGN})
+        set_property(TARGET Shader_VBD_${name} PROPERTY EXCLUDE_FROM_ALL TRUE)
+        add_dependencies(ExampleRenderer_VisbilityBufferDebug_Package Shader_VBD_${name})
+    endfunction()
+    visibility_probe_shader(EMSBasic EMSBasic 1)
+    visibility_probe_shader(EMSBasic EMSBasic_Masked 1 RASTER_MASKED=1)
+    visibility_probe_shader(ECSVisibilityDebug ECSVisibilityDebug 2)
+    visibility_probe_shader(ECSMaterialResolve ECSMaterialResolve 3)
+    visibility_probe_shader(ECSMaterialResolve ECSMaterialResolve_Unlit 3 MATERIAL_UNLIT=1)
+    visibility_probe_shader(ECSMaterialClassify ECSMaterialClassify 4)
+endif()
+
 add_example(ExampleRenderer_OIT "OIT.cpp")
 target_link_libraries(ExampleRenderer_OIT PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_OIT Foundation_Shaders Shader_PostprocessBasic)

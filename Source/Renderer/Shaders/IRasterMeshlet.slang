@@ -3,11 +3,29 @@ import IFlags;
 import IGPUScene;
 import IGPUMesh;
 
+// Only the standalone visibility probe defines VBD_STAGE. Its fixed scene has one
+// meshlet per instance. Report invalid input before the next device pointer load.
 // A task is append-only across both Hi-Z stages. Its lane identifies the actual LOD meshlet
 // (or implicit range) even after the next cull overwrites the compacted draw list.
 public uint2 RasterTaskIndices(StructuredBuffer<MeshletTaskWork> tasks, uint lane)
 {
+#ifdef VBD_STAGE
+    if (lane / kMeshWorkGroupSize >= kMaxMeshletTaskWorkCount)
+    {
+        if (WaveIsFirstLane()) printf("[VBD] INVALID stage=%u lane=%u\n", uint(VBD_STAGE), lane);
+        return 0;
+    }
+#endif
     MeshletTaskWork task = tasks[lane / kMeshWorkGroupSize];
+#ifdef VBD_STAGE
+    if (lane % kMeshWorkGroupSize >= task.numMeshlets)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u lane=%u instance=%u first=%u count=%u\n",
+                   uint(VBD_STAGE), lane, task.instanceID, task.firstMeshlet, task.numMeshlets);
+        return 0;
+    }
+#endif
     return uint2(task.firstMeshlet + lane % kMeshWorkGroupSize, task.instanceID);
 }
 
@@ -17,6 +35,10 @@ public struct RasterMeshlet
     public FPositionFrame frame;
     public uint64_t vertexBase, indexBase, triangleBase, uv1Base, leafBase;
     public uint vertexCount, triangleCount;
+#ifdef VBD_STAGE
+    // The index stream addresses the whole mesh. vertexCount only counts meshlet-local corners.
+    public uint meshVertexCount;
+#endif
     public float4 lightmapST;
     public uint meshletID, instanceID;
 };
@@ -24,6 +46,15 @@ public struct RasterMeshlet
 public RasterMeshlet LoadRasterMeshlet(UBO view, ByteAddressBuffer instances, ByteAddressBuffer primitive,
                                        ByteAddressBuffer dynamicPrimitives, uint2 indices)
 {
+#ifdef VBD_STAGE
+    if (indices.y - view.instances.offset >= view.instances.count)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u first=%u count=%u\n",
+                   uint(VBD_STAGE), indices.y, view.instances.offset, view.instances.count);
+        indices = uint2(0, view.instances.offset);
+    }
+#endif
     RasterMeshlet m;
     m.lightmapST = 0;
     m.triangleBase = m.uv1Base = m.leafBase = 0;
@@ -50,6 +81,16 @@ public RasterMeshlet LoadRasterMeshlet(UBO view, ByteAddressBuffer instances, By
                                        binding.primitiveOffset);
     }
     m.frame = mesh.frame;
+#ifdef VBD_STAGE
+    m.meshVertexCount = mesh.vertices.count;
+    if (!dynamic && !curve && indices.x >= mesh.meshlets.count)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u meshlet=%u count=%u\n",
+                   uint(VBD_STAGE), indices.y, indices.x, mesh.meshlets.count);
+        indices.x = 0;
+    }
+#endif
     uint indexOffset;
     m.meshletID = mesh.meshletGlobalIndex + indices.x;
     if (dynamic || curve)
@@ -62,6 +103,15 @@ public RasterMeshlet LoadRasterMeshlet(UBO view, ByteAddressBuffer instances, By
     else
     {
         FMeshlet desc = GSLoadPrimitive<FMeshlet>(primitive, mesh.meshlets.offset + indices.x * sizeof(FMeshlet));
+#ifdef VBD_STAGE
+        if (desc.vtxCount > kImplicitMeshletIndices || desc.triCount > kMeshletMaxTriangles)
+        {
+            if (WaveIsFirstLane())
+                printf("[VBD] INVALID stage=%u instance=%u meshlet=%u vertices=%u triangles=%u\n",
+                       uint(VBD_STAGE), indices.y, indices.x, desc.vtxCount, desc.triCount);
+            desc.vtxCount = desc.triCount = 0;
+        }
+#endif
         indexOffset = mesh.meshletVtxOffset + desc.vtxOffset * sizeof(uint);
         m.triangleBase = GSResolvePrimitiveAddress(primitive, mesh.meshletTriOffset + desc.triOffset);
         m.vertexCount = desc.vtxCount;
@@ -86,9 +136,27 @@ public RasterMeshlet LoadRasterMeshlet(UBO view, ByteAddressBuffer instances, By
 
 public uint3 RasterCorners(RasterMeshlet m, uint triangle)
 {
+#ifdef VBD_STAGE
+    if (triangle >= m.triangleCount)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u meshlet=%u triangle=%u count=%u\n",
+                   uint(VBD_STAGE), m.instanceID, m.meshletID, triangle, m.triangleCount);
+        return 0;
+    }
+#endif
     if (GSInstanceIsDynamic(m.instance) || GSInstanceType(m.instance) == kGSInstanceTypeCurve)
         return triangle * 3 + uint3(0, 1, 2);
     MIndex tri = Ptr<MIndex, Access.Read, AddressSpace.Device>(m.triangleBase)[triangle];
+#ifdef VBD_STAGE
+    if (any(uint3(tri.v0, tri.v1, tri.v2) >= m.vertexCount))
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u meshlet=%u triangle=%u corners=%u,%u,%u count=%u\n",
+                   uint(VBD_STAGE), m.instanceID, m.meshletID, triangle, uint(tri.v0), uint(tri.v1), uint(tri.v2), m.vertexCount);
+        return 0;
+    }
+#endif
     return uint3(tri.v0, tri.v1, tri.v2);
 }
 
@@ -107,7 +175,32 @@ public RasterVertexData RasterVertex(UBO view, RasterMeshlet m, uint corner)
     float3 position, normal, tangent, bitangent;
     float handedness;
     float2 uv;
+#ifdef VBD_STAGE
+    if (corner >= m.vertexCount)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u meshlet=%u corner=%u count=%u\n",
+                   uint(VBD_STAGE), m.instanceID, m.meshletID, corner, m.vertexCount);
+        RasterVertexData empty = {};
+        return empty;
+    }
+#endif
     uint index = Ptr<uint, Access.Read, AddressSpace.Device>(m.indexBase)[corner];
+#ifdef VBD_STAGE
+    if (index >= m.meshVertexCount)
+    {
+        if (WaveIsFirstLane())
+            printf("[VBD] INVALID stage=%u instance=%u meshlet=%u corner=%u index=0x%x limit=%u ib=0x%lx vb=0x%lx\n",
+                   uint(VBD_STAGE), m.instanceID, m.meshletID, corner, index, m.meshVertexCount, m.indexBase, m.vertexBase);
+        RasterVertexData empty = {};
+        return empty;
+    }
+#if VBD_STAGE == 1
+    if (view.frameNumber == 0 && m.instanceID - view.instances.offset < 2 && corner == 0)
+        printf("[VBD] mesh instance=%u meshlet=%u index=%u limit=%u ib=0x%lx vb=0x%lx\n",
+               m.instanceID, m.meshletID, index, m.meshVertexCount, m.indexBase, m.vertexBase);
+#endif
+#endif
     if (GSInstanceType(inst) == kGSInstanceTypeCurve)
     {
         position = float3(Ptr<FCurveDOTSVertex, Access.Read, AddressSpace.Device>(m.vertexBase)[index].position);

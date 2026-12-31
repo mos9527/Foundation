@@ -54,6 +54,11 @@ void main(uint2 pixel : SV_DispatchThreadID)
     {
         uint key = (word & (kVisibilityBackFace - 1)) - 1;
         uint2 indices = RasterTaskIndices(inTasks, key / kMeshletMaxTriangles);
+#ifdef VBD_STAGE
+        if (globalParams.frameNumber == 0 && all(pixel == extent / 2))
+            printf("[VBD] visibility channel=%u word=0x%x instance=%u meshlet=%u triangle=%u\n",
+                   globalParams.visibilityDebug, word, indices.y, indices.x, key % kMeshletMaxTriangles);
+#endif
         instance = indices.y - globalParams.instances.offset;
         color = DebugColor(pixel, extent, word, indices, instance, key % kMeshletMaxTriangles);
     }

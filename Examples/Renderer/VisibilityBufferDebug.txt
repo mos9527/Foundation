@@ -1,0 +1,32 @@
+Visibility Buffer 单次取证  |  Windows x64 / Vulkan
+
+解压整个包到可写目录。先双击根目录的 ExampleRenderer_VisbilityBufferDebug.exe。
+程序使用固定相机、地面和 250 个静止的箱子，不开窗口。依次跑三种视图，每种 3 帧。
+运行结束会自动退出。如果需要 Radeon GPU Detective 转储，请在启动前打开 Radeon
+Developer Panel，选 Vulkan，并允许连接这个 exe。程序本身不会生成 .rgd。
+
+根目录使用随包验证层，启用 shader printf 和索引检查。只对本次进程生效。
+Stock 里的同名 exe 使用原版 shader。插桩可能改变故障表现，请分开跑一次做对照。
+每个 exe 都在自己旁边的 Evidence 下新建目录。请带回两个 Evidence 和新产生的 .rgd。
+如果只跑到一半，已有的 run.log 仍然有用。GPU 掉设备时最后一次 printf 可能来不及回传。
+
+日志速查
+  triangles      Triangle ID。先看剔除、mesh shader 和可见性写入。
+  barycentrics   Barycentrics。调试计算着色器重读三个顶点。
+  base           Base Color。走材质分类和常规材质解析，不做完整光照。
+  [VBD] INVALID  检查失败。stage=1 mesh，2 可见性调试，3 材质解析，4 材质分类。
+                 index 是顶点索引，limit 是网格顶点数，ib、vb 是索引和顶点流 GPU 地址。
+  RESULT PASS    本次检查通过。INCOMPLETE 表示某个视图没有收到预期的 shader 消息。
+  RESULT FAIL    检查失败。若没有 RESULT，查看最后的视图、帧号和提交状态。
+
+每个视图保存首帧 PNG，检测到异常时更新为该帧。前两个视图还保存两个 .r32 文件。
+它们是按行紧排的小端 uint32，尺寸见日志。visibility 的背景为 0，instances 的背景为 0xffffffff。
+任务分配顺序可能随帧变化，不能直接比较两次运行的 visibility 字节。
+
+可选参数，例子在 PowerShell 中执行
+  .\ExampleRenderer_VisbilityBufferDebug.exe --view=barycentrics --frames=1
+  .\ExampleRenderer_VisbilityBufferDebug.exe --view=base --no-occlusion
+  .\ExampleRenderer_VisbilityBufferDebug.exe --list-gpus
+  .\ExampleRenderer_VisbilityBufferDebug.exe --gpu=0 --width=1280 --height=720
+  --view 支持 all、triangles、barycentrics、base。多显卡机器请核对 run.log 中的设备名。
+  --out=路径 可指定取证根目录。

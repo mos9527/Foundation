@@ -144,6 +144,11 @@ void main(uint2 group : SV_GroupID, uint2 local : SV_GroupThreadID, uint lane : 
 
     uint key = (id & (kVisibilityBackFace - 1)) - 1;
     uint2 indices = RasterTaskIndices(inTasks, key / kMeshletMaxTriangles);
+#ifdef VBD_STAGE
+    if (globalParams.frameNumber == 0 && all(pixel == extent / 2))
+        printf("[VBD] resolve word=0x%x instance=%u meshlet=%u triangle=%u\n",
+               id, indices.y, indices.x, key % kMeshletMaxTriangles);
+#endif
     RasterMeshlet mesh = LoadRasterMeshlet(globalParams, instances, primitive, dynamicPrimitives, indices);
 #ifdef MATERIAL_CHECK
     // Low 16 bits count resolves. With one writer the upper half identifies its program.

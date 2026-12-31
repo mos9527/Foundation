@@ -10,6 +10,12 @@ Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space 
 
 Rebuild shaders and recook older desktop scenes for FSCN v46. The editor regenerates rigid mesh products with APV topology data. Rebake diffuse probes into a single FAPV v15 field.
 
+## Visibility buffer regression
+
+Run [ExampleRenderer_VisbilityBufferDebug](Renderer/VisibilityBufferDebug.cpp) for a headless check of triangle IDs, barycentric reconstruction and material resolve. Run it again with `--no-occlusion` to exercise single-stage culling. Each run saves a log, PNGs and raw ID images under `Evidence`. Compare instance IDs and local triangle indices across runs. Task allocation order can change even when coverage is identical.
+
+On Windows x64, build `ExampleRenderer_VisbilityBufferDebug_Package` from a Visual Studio developer shell to create a portable ZIP in the build directory. The main executable uses shader printf and bounds checks. The `Stock` folder uses the regular shaders. Both use the same per-primitive ID path.
+
 ## Raster material gallery
 
 Build and run [ExampleRenderer_Materials](Renderer/Materials.cpp) on a Vulkan device with mesh shaders. The [scene](Renderer/Materials/Scene.cpp) generates all geometry, textures, labels and lighting locally.
