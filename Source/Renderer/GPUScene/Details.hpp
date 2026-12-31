@@ -64,7 +64,12 @@ struct GPUScene::Details
         return TexturePoolKind::E2D;
     }
 
-    static uint32_t GetTextureUploadAlignment(FTextureHeader const& metadata);
+    struct TextureUploadLayout
+    {
+        uint32_t blockBytes, offsetAlignment;
+    };
+    static TextureUploadLayout GetTextureUploadLayout(FTextureHeader const& metadata);
+    static size_t TextureSubresourceFootprint(FTextureHeader const& metadata, uint32_t layer, uint32_t mip);
 
     GPUScene& owner;
     RHIDevice* mDevice{nullptr};

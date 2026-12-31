@@ -164,7 +164,7 @@ void GPUScene::Details::UpdateDynamicTextureCPU(TextureHandle handle, FTexture c
     BindlessPool& pool = TexturePool(handle.pool);
     RHITexture* texture = pool.GetResource(handle.index);
     CHECK(texture);
-    uint32_t const alignment = GetTextureUploadAlignment(source);
+    uint32_t const alignment = GetTextureUploadLayout(source).blockBytes;
     for (uint32_t layer = 0; layer < source.GetNumLayers(); ++layer)
     {
         for (uint32_t mip = 0; mip < source.GetNumMips(); ++mip)

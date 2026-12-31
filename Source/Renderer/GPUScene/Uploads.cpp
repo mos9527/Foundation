@@ -9,10 +9,9 @@ static constexpr size_t kUploadStagingAlignment = 64ull << 10u;
 static constexpr size_t kUploadStagingBuffers = 1u;
 static constexpr size_t kBLASBuildBatchSize = 32u;
 
-static size_t GPUSceneTextureSubresourceFootprint(FTextureHeader const& metadata, uint32_t layer, uint32_t mip)
+size_t GPUScene::Details::TextureSubresourceFootprint(FTextureHeader const& metadata, uint32_t layer, uint32_t mip)
 {
-    uint32_t const alignment = std::max(metadata.GetBpp() / 8, metadata.GetBlockSize());
-    CHECK_MSG(alignment != 0, "Unsupported texture format {}", metadata.GetFormat());
+    uint32_t const alignment = GetTextureUploadLayout(metadata).offsetAlignment;
     size_t const size = metadata.GetSubresourceSize(layer, mip);
     CHECK_MSG(size <= std::numeric_limits<size_t>::max() - (alignment - 1u),
               "Texture subresource staging footprint exceeds addressable range");
@@ -98,8 +97,7 @@ bool GPUScene::Details::UploadBatchBegin()
         auto const& metadata = static_cast<FTextureHeader const&>(pending.source);
         for (uint32_t layer = 0; layer < metadata.GetNumLayers(); ++layer)
             for (uint32_t mip = 0; mip < metadata.GetNumMips(); ++mip)
-                GPUSceneAccumulateUploadBudget(
-                    stagingBudget, GPUSceneTextureSubresourceFootprint(metadata, layer, mip));
+                GPUSceneAccumulateUploadBudget(stagingBudget, TextureSubresourceFootprint(metadata, layer, mip));
     }
     for (PendingBufferUpload const& pending : state->buffers)
         GPUSceneAccumulateUploadBudget(stagingBudget, pending.data.size());
@@ -340,7 +338,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
         FTextureHeader const& metadata = static_cast<FTextureHeader const&>(state.textures[slot].source);
         for (uint32_t layer = 0; layer < metadata.GetNumLayers(); ++layer)
             for (uint32_t mip = 0; mip < metadata.GetNumMips(); ++mip)
-                subresources.push_back({slot, layer, mip, GPUSceneTextureSubresourceFootprint(metadata, layer, mip)});
+                subresources.push_back({slot, layer, mip, TextureSubresourceFootprint(metadata, layer, mip)});
     }
     std::sort(subresources.begin(), subresources.end(),
               [](Subresource const& a, Subresource const& b) { return a.footprint > b.footprint; });

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 BindlessPool& GPUScene::Details::SelectTexturePool(RHITextureDimension viewDimension)
 {
@@ -14,11 +15,12 @@ BindlessPool const& GPUScene::Details::SelectTexturePool(RHITextureDimension vie
     return const_cast<Details*>(this)->SelectTexturePool(viewDimension);
 }
 
-uint32_t GPUScene::Details::GetTextureUploadAlignment(FTextureHeader const& metadata)
+GPUScene::Details::TextureUploadLayout GPUScene::Details::GetTextureUploadLayout(FTextureHeader const& metadata)
 {
-    uint32_t const alignment = std::max(metadata.GetBpp() / 8, metadata.GetBlockSize());
-    CHECK_MSG(alignment != 0, "Unsupported texture format {}", metadata.GetFormat());
-    return alignment;
+    uint32_t const blockBytes = std::max(metadata.GetBpp() / 8, metadata.GetBlockSize());
+    CHECK_MSG(blockBytes != 0, "Unsupported texture format {}", metadata.GetFormat());
+    // Transfer-only queues require four-byte buffer offsets even for tightly packed R8/R16 images.
+    return {blockBytes, std::lcm(4u, blockBytes)};
 }
 
 size_t GPUScene::Details::StageTextureSubresource(ImmediateUpload::UploadBatch* batch, FSerializedTexture const& source,
@@ -35,12 +37,9 @@ size_t GPUScene::Details::StageTextureSubresource(ImmediateUpload::UploadBatch* 
               "Serialized texture subresource size mismatch: layer {}, mip {}, blob {}, expected {}", layer, mip,
               subresourceBlob.decodedSize, subresourceSize);
 
-    uint32_t const alignment = GetTextureUploadAlignment(metadata);
-    char* preflight = reinterpret_cast<char*>(AlignUp(reinterpret_cast<uintptr_t>(batch->ptr), alignment));
-    if (preflight >= batch->end || static_cast<size_t>(batch->end - preflight) < subresourceSize)
+    if (!batch->Align(GetTextureUploadLayout(metadata).offsetAlignment, subresourceSize))
         return 0;
 
-    CHECK(batch->Align(alignment));
     RHIExtent3D const mipExtent = metadata.GetMipExtent(mip);
     char* ptr = batch->Upload(
         texture, subresourceSize,

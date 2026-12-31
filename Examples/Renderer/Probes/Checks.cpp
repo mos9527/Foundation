@@ -2703,13 +2703,15 @@ namespace ProbeExample
         char uuid[40];
         auto path = Format("{}{}.pixels", folder.get(), FUUID::Generate().Format(uuid, sizeof(uuid)));
         auto next = path + ".tmp";
-        Array<uint8_t, 80> pixels{}; // RGBA8 levels 4x4 and 2x2.
+        // Tightly packed R16F levels. The second mip starts at byte 70 in the file
+        // and needs two bytes of staging padding on a transfer-only queue.
+        Array<uint8_t, (7 * 5 + 3 * 2) * sizeof(uint16_t)> pixels{};
         pixels.fill(37);
         CHECK(SDL_SaveFile(path.c_str(), pixels.data(), pixels.size()));
         TextureHandle handle;
         {
             FTexture image(GLOBAL_ALLOC);
-            image.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 4, 4, 1, 2);
+            image.Initialize(RHIResourceFormat::R16SignedFloat, RHITextureDimension::E2D, 7, 5, 1, 2);
             image.bytes.Borrow(AssetBytes::Open(path));
             auto descriptor = SerializedFromTexture(image);
             auto reader = image.BlobReader();

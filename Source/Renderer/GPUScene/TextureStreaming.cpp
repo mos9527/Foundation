@@ -360,13 +360,13 @@ void GPUScene::Details::PumpMipUpload(bool fixed, String& error)
         ChangeLayout(batch.Get(), image, MaterialStages(mDevice), false);
     auto& source = texture.source;
     uint32_t block = source.GetBlockSize() ? 4u : 1u;
-    uint32_t stride = GetTextureUploadAlignment(source);
+    const auto layout = GetTextureUploadLayout(source);
     while (upload.mip < source.GetNumMips())
     {
         auto extent = source.GetMipExtent(upload.mip);
         uint32_t rows = (extent.y + block - 1) / block;
-        size_t pitch = size_t((extent.x + block - 1) / block) * stride;
-        if (!batch.Align(std::max(4u, stride))) break;
+        size_t pitch = size_t((extent.x + block - 1) / block) * layout.blockBytes;
+        if (!batch.Align(layout.offsetAlignment)) break;
         uint32_t count = uint32_t(std::min<size_t>(rows - upload.row,
             std::min<size_t>(batch.end - batch.ptr, allowance) / pitch));
         if (!count) break;

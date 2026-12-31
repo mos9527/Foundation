@@ -79,7 +79,7 @@ namespace Foundation::RenderCore
                          RHIOffset2D dstOffset = {}, RHIExtent2D dstExtent = {});
             char* Upload(RHITexture* dst, size_t dataSize, RHITextureSubresourceLayer dstLayer, RHIOffset3D dstOffset,
                          RHIExtent3D dstExtent);
-            bool Align(uint32_t alignment);
+            bool Align(uint32_t alignment, size_t requiredBytes = 1);
             void End(RHIDeviceFence* completionFence = nullptr);
             void End(ImmediateSubmitDesc const& desc);
             void Abort();

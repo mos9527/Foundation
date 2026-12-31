@@ -287,13 +287,15 @@ namespace Foundation::RenderCore
         return res;
     }
 
-    bool ImmediateUpload::UploadBatch::Align(uint32_t alignment)
+    bool ImmediateUpload::UploadBatch::Align(uint32_t alignment, size_t requiredBytes)
     {
         CHECK(IsValid());
-        auto* pup = reinterpret_cast<char*>(AlignUp(reinterpret_cast<uintptr_t>(ptr), alignment));
-        if (pup >= end)
+        // Copy commands address the buffer relative to its start, independent of the mapped CPU address.
+        size_t const offset = AlignUp(static_cast<size_t>(ptr - begin), alignment);
+        size_t const capacity = static_cast<size_t>(end - begin);
+        if (offset >= capacity || requiredBytes > capacity - offset)
             return false;
-        ptr = pup;
+        ptr = begin + offset;
         return true;
     }
 
