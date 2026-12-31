@@ -25,7 +25,9 @@ static const uint bucket = 0;
 struct PrimitiveOutput
 {
     bool culled : SV_CullPrimitive;
-    uint id : SV_PrimitiveID;
+    // On Radeon 780M even a single row of valid groups produced garbage SV_PrimitiveIDs.
+    // Pass the same packed index as a flat per-primitive attribute instead.
+    nointerpolation uint id : TEXCOORD4;
 };
 
 groupshared RasterMeshlet group;
@@ -38,6 +40,13 @@ void main(
     uint2 gid : SV_GroupID,
     uint tid : SV_GroupIndex,
     OutputVertices<VertexOutput, kImplicitMeshletIndices> verts,
+    // Place the block after MaskedVertex (4 locations) or V2F (6). Slang treats
+    // locations on individual struct fields as relative to the block's base.
+#ifdef RASTER_QUEUE
+    [[vk::location(6)]]
+#else
+    [[vk::location(4)]]
+#endif
     OutputPrimitives<PrimitiveOutput, kMeshletMaxTriangles> primitives,
     OutputIndices<uint3, kMeshletMaxTriangles> triangles)
 {

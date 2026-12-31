@@ -122,7 +122,7 @@ struct FrontGuides
 
 // No earlydepthstencil here. Ineligible fragments and holes must leave the private D32 untouched.
 [shader("fragment")]
-FrontGuides fragMain(V2F v, uint triangle : SV_PrimitiveID)
+FrontGuides fragMain(V2F v, [[vk::location(6)]] nointerpolation uint triangle : TEXCOORD4)
 {
     GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
     if (m.unlit) discard;
@@ -250,7 +250,11 @@ RWStructuredBuffer<uint4> fragments;
 
 [shader("fragment")]
 [earlydepthstencil]
-Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
+#if defined(OIT_MATCH) || defined(OIT_FULL) || defined(OIT_CAPTURE)
+Layers fragMain(V2F v, [[vk::location(6)]] nointerpolation uint triangle : TEXCOORD4)
+#else
+Layers fragMain(V2F v)
+#endif
 {
     float2 screen = v.pos.xy;
 #ifdef TRANSMISSION

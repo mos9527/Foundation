@@ -258,8 +258,6 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
 
     // Optional Extension Features
     if (hasMeshShader) {
-        // Slang emits OpCapability Geometry for fragment SV_PrimitiveID even with a mesh producer.
-        REQUEST_BASE_FEATURE(geometryShader)
         REQUEST_FEATURE(vk::PhysicalDeviceMeshShaderFeaturesEXT, meshShader)
         REQUEST_FEATURE(vk::PhysicalDeviceMeshShaderFeaturesEXT, taskShader)
     }
@@ -355,8 +353,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
         .dedicatedTransfer = mQueues->graphics != mQueues->transfer,
         // NOTE: Compute & Graphics are base requirements for even VK 1.0
         .shaderExecutionReordering = shaderExecutionReordering,
-        .meshShaders = hasMeshShader && featureChain.get<vk::PhysicalDeviceMeshShaderFeaturesEXT>().meshShader &&
-                       featureChain.get<vk::PhysicalDeviceFeatures2>().features.geometryShader,
+        .meshShaders = hasMeshShader && featureChain.get<vk::PhysicalDeviceMeshShaderFeaturesEXT>().meshShader,
         .raytracingInline = hasRayQuery,
         .raytracingPipeline = hasRayTracingPipeline,
         .timestampQueries = timestampQueries,

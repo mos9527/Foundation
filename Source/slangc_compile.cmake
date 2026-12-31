@@ -12,7 +12,7 @@ endif()
 # Dependencies are accounted for using a depfile
 function(slangc_compile TARGET)
     set(options)
-    set(oneValueArgs SOURCE OUTPUT_DIR OUTPUT_NAME DEBUG_INFO)
+    set(oneValueArgs SOURCE OUTPUT_DIR OUTPUT_NAME DEBUG_INFO PER_PRIMITIVE_INPUT)
     set(multiValueArgs DEFINES INCLUDE_DIRS CAPABILITIES COMPILE_OPTIONS)
     cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -61,10 +61,18 @@ function(slangc_compile TARGET)
         list(APPEND SLANGC_ARGS -I "${INCLUDE_DIR}")
     endforeach()
 
+    set(POST_COMPILE)
+    set(POST_DEPENDS)
+    if(DEFINED ARG_PER_PRIMITIVE_INPUT)
+        # Slang 2026.8 emits PerPrimitiveEXT on the mesh output but only Flat on the fragment input.
+        set(POST_DEPENDS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/slangc_per_primitive.py")
+        set(POST_COMPILE COMMAND "${Python3_EXECUTABLE}" "${POST_DEPENDS}" "${OUTPUT_FILENAME}" "${ARG_PER_PRIMITIVE_INPUT}")
+    endif()
     add_custom_command(
             OUTPUT  "${OUTPUT_FILENAME}"
             COMMAND ${SLANGC_EXECUTABLE} ${SLANGC_ARGS}
-            DEPENDS "${ARG_SOURCE}"
+            ${POST_COMPILE}
+            DEPENDS "${ARG_SOURCE}" ${POST_DEPENDS}
             COMMENT "Compiling ${ARG_OUTPUT_NAME}.spv"
             DEPFILE "${OUTPUT_DEPNAME}"
             VERBATIM

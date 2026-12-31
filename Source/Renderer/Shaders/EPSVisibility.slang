@@ -58,7 +58,8 @@ uint main(
 #else
     float4 position : SV_Position,
 #endif
-    uint triangle : SV_PrimitiveID, bool front : SV_IsFrontFace) : SV_Target0
+    [[vk::location(4)]] nointerpolation uint triangle : TEXCOORD4,
+    bool front : SV_IsFrontFace) : SV_Target0
 {
 #ifdef RASTER_MASKED
     uint2 pixel = uint2(v.pos.xy);

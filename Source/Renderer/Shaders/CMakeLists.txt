@@ -1,4 +1,5 @@
 include(slangc_compile)
+find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 
 file(GLOB SLANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.slang")
 
@@ -34,6 +35,10 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    set(PrimitiveInput)
+    if (ShaderName STREQUAL "EPSVisibility")
+        set(PrimitiveInput PER_PRIMITIVE_INPUT 4)
+    endif()
     if (ShaderName MATCHES "^ECSMaterial(Classify|Resolve)$")
         slangc_compile("Shader_${ShaderName}_Check"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Check"
@@ -52,7 +57,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     if (ShaderName MATCHES "^(EMSBasic|EPSVisibility)$")
         slangc_compile("Shader_${ShaderName}_Masked"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Masked"
-            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_MASKED=1)
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_MASKED=1 ${PrimitiveInput})
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Masked")
     endif()
     if (ShaderName MATCHES "^(ECSCullInstances|ECSCullMeshlets|EMSBasic)$")
@@ -114,7 +119,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             endif()
             slangc_compile(Shader_ETransparency_Front_${mode}
                 SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Front_${mode}"
-                DEFINES ${defines})
+                DEFINES ${defines} PER_PRIMITIVE_INPUT 6)
             add_dependencies(Foundation_Shaders Shader_ETransparency_Front_${mode})
         endforeach()
         foreach(mode IN ITEMS Forward AVBOIT AVBOITAdd Transmission)
@@ -152,9 +157,13 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                             elseif (kind STREQUAL "Capture")
                                 list(APPEND defines OIT_CAPTURE=1)
                             endif()
+                            set(PrimitiveInput)
+                            if (kind MATCHES "^(Match|Full|Capture)$")
+                                set(PrimitiveInput PER_PRIMITIVE_INPUT 6)
+                            endif()
                             slangc_compile("Shader_${variant}"
                                 SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}"
-                                CAPABILITIES ${ShaderCapabilities} DEFINES ${defines})
+                                CAPABILITIES ${ShaderCapabilities} DEFINES ${defines} ${PrimitiveInput})
                             add_dependencies(Foundation_Shaders "Shader_${variant}")
                         endforeach()
                     endforeach()
@@ -340,6 +349,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             CAPABILITIES    ${ShaderCapabilities}
             INCLUDE_DIRS    ${ShaderIncludes}
             DEFINES         ${ShaderDefines}
+            ${PrimitiveInput}
     )
     # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
     if (ShaderName STREQUAL "ECSLighting")

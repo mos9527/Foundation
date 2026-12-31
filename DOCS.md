@@ -86,6 +86,8 @@ Foundation declares most dependencies with [`FetchContent`](https://cmake.org/cm
 
 Foundation uses the host [Slang compiler](https://shader-slang.com) to build shaders, including NVIDIA NRD. CMake finds `slangc` on `PATH` or in the Vulkan SDK. To select a specific installation, pass `-DSLANGC_EXECUTABLE=/path/to/slangc` when configuring.
 
+Install Python 3.8 or newer on the build host. The [fragment input fixup](Source/slangc_per_primitive.py) uses only the standard library. Packaged applications do not need Python.
+
 The [Vulkan backend](https://github.com/mos9527/Foundation/tree/dev/Source/RHIVulkan) requires the [Vulkan SDK](https://vulkan.lunarg.com/).
 
 CMake 3.30 or newer enables NRD by default. CMake builds the RELAX and clear shader variants directly with `slangc` and packages them in `Data/Shaders` alongside Foundation's shaders. Configure with `-DFOUNDATION_WITH_NRD=OFF` to build the realtime path tracer with raw diffuse and specular output.
@@ -188,7 +190,7 @@ Framework
 We use Vulkan exclusively, so portability wise:
 - [x] Desktop (Windows & Linux) is probably the only platform we truly care about
   - RT & Mesh Shader usage practically means anything DirectX 12 Ultimate Certified will Just Work(tm)
-  - Raster uses mesh shaders and fragment primitive IDs for [visibility and material resolve](Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#visibility-buffer-and-material-resolve). The current Vulkan shaders require the `geometryShader` feature for fragment primitive IDs. Static meshes use a meshlet DAG. Dynamic meshes and curves use implicit groups of up to 32 triangles.
+  - Raster passes a flat per-primitive triangle ID from mesh to fragment shaders for [visibility and material resolve](Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#visibility-buffer-and-material-resolve). Static meshes use a meshlet DAG. Dynamic meshes and curves use implicit groups of up to 32 triangles.
 - [-] Android 
   - Inline Ray Tracing is surprisingly solid & widely supported on mobile Androids *nowadays*
   - As ridiculous as it sounds - GPUScene Examples can run on those devices. Turns out you *can* do HW accelerated Path Tracing on mobile...
