@@ -93,15 +93,15 @@ float4 Slice(GSProbeVolume v, uint2 pixel)
     {
         q[pc.axis] = float(pc.slice) / (pc.shape[pc.axis] - 1);
         float3 g = v.extent * q;
-        uint2 baseCell;
-        if (!ProbeCovered(v, g, baseCell)) return 0;
+        ProbeLookup lookup;
+        if (!ProbeCovered(v, g, lookup)) return 0;
         float3 p = v.origin + g.x*v.axes[0] + g.y*v.axes[1] + g.z*v.axes[2];
         float3 n = 0;
         n[pc.normal / 2] = (pc.normal & 1) ? -1 : 1;
         ProbeBasis basis = {};
         SHEvalBasis9(n, basis.diffuse);
         float support;
-        Field f = SampleVolume(v, baseCell, g, p, n, basis, support);
+        Field f = SampleVolume(v, lookup, g, p, n, basis, support);
         if (support <= 0) return 0;
         return DisplayLight(f.lighting.rgb);
     }

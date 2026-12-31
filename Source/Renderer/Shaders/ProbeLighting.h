@@ -120,24 +120,30 @@ uint3 ProbeCellAt(GSProbeVolume v, float3 x)
     return min(uint3(x / (v.extent / float3(dims))),dims-1);
 }
 
-bool ProbeCovered(GSProbeVolume v, float3 x, out uint2 address)
+// Keep the integer cell that selected the sparse address. Recomputing it
+// from a rounded grid position can select the opposite side of a face.
+struct ProbeLookup { uint3 cell; uint2 address; };
+
+bool ProbeCovered(GSProbeVolume v, float3 x, out ProbeLookup lookup)
 {
-    address = uint2(~0u);
+    lookup = {};
     if (any(x < 0) || any(x > v.extent)) return false;
-    address = ProbeBaseCell(v,ProbeCellAt(v,x));
-    return address.x != ~0u;
+    lookup.cell = ProbeCellAt(v,x);
+    lookup.address = ProbeBaseCell(v,lookup.cell);
+    return lookup.address.x != ~0u;
 }
 
 // Jitter and normal bias usually stay within the same cell. Only re-probe
 // the directory on a crossing, and keep the original address on a miss.
-bool MoveProbeLookup(GSProbeVolume v, float3 from, float3 to, inout uint2 address)
+bool MoveProbeLookup(GSProbeVolume v, float3 to, inout ProbeLookup lookup)
 {
     if (any(to < 0) || any(to > v.extent)) return false;
     uint3 next = ProbeCellAt(v,to);
-    if (all(next == ProbeCellAt(v,from))) return true;
+    if (all(next == lookup.cell)) return true;
     uint2 moved = ProbeBaseCell(v,next);
     if (moved.x == ~0u) return false;
-    address = moved;
+    lookup.cell = next;
+    lookup.address = moved;
     return true;
 }
 
@@ -552,7 +558,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         float weight = dot(row, float4(1));
         if (weight <= 0) continue;
         float3 uvw = saturate(float3(dot(hi, float4(1)), row.y + row.w, row.z + row.w) / weight);
-        AddProbeLight(result, volume, tile, float3(local) + uvw, weight / total, basis);
+        AddProbeLight(result, volume, tile, float3(local) + uvw, weight, basis);
     }
 #else
     // Diagnostics and receiver guiding need individual probe IDs.
@@ -609,11 +615,11 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         result.total += weight;
     }
     if (result.total < 1e-6) return (Field)0;
-    result.lighting /= result.total;
-    result.reflected /= result.total;
 #endif
+    // Keep the surviving corner weights through the level blend. Clamp each
+    // level's occlusion to [0,1] in these same unnormalized units.
     result.lighting.rgb = max(result.lighting.rgb,0);
-    result.lighting.a = saturate(result.lighting.a);
+    result.lighting.a = clamp(result.lighting.a, 0, result.total);
     result.reflected = max(result.reflected,0);
     return result;
 }
@@ -641,6 +647,8 @@ float BrickBlend(GSProbeVolume v, uint brick, float3 f)
 float AddLevel(inout Field result, Field level, float fraction)
 {
     if (!level.total) return 0;
+    // The spatial fraction controls parent fallback. Only the surviving
+    // fraction * level.total contributes to the final normalization.
     result.lighting += fraction * level.lighting;
     result.reflected += fraction * level.reflected;
     result.total += fraction * level.total;
@@ -648,7 +656,7 @@ float AddLevel(inout Field result, Field level, float fraction)
     return fraction;
 }
 
-Field SampleVolume(GSProbeVolume volume, uint2 baseCell, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
+Field SampleVolume(GSProbeVolume volume, ProbeLookup lookup, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
     uint3 dims = size-1;
@@ -660,11 +668,11 @@ Field SampleVolume(GSProbeVolume volume, uint2 baseCell, float3 gridPosition, fl
         float3 spacing = step * float3(volume.dual[0].w,volume.dual[1].w,volume.dual[2].w);
         float divisor = volume.children != ~0u ? 9 : (volume.bricks != ~0u ? 3 : 1);
         float3 biased = p + n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
-        float3 lookup = ProbeGridPosition(volume,biased);
-        if (MoveProbeLookup(volume,gridPosition,clamp(lookup,0,volume.extent),baseCell))
+        float3 biasedGrid = clamp(ProbeGridPosition(volume,biased), 0, volume.extent);
+        if (MoveProbeLookup(volume,biasedGrid,lookup))
         {
             p = biased;
-            gridPosition = lookup;
+            gridPosition = biasedGrid;
         }
     }
     // On the upper face select the last cell with fraction one.
@@ -679,8 +687,9 @@ Field SampleVolume(GSProbeVolume volume, uint2 baseCell, float3 gridPosition, fl
         plane = float4(projection * step, dot(projection, x * step - surface));
     }
 #endif
-    uint3 cell = min(uint3(x),dims-1);
-    float3 f = x-float3(cell);
+    uint2 baseCell = lookup.address;
+    uint3 cell = lookup.cell;
+    float3 f = saturate(x - float3(cell));
     uint brick = ~0u;
     if (volume.cells != ~0u) brick = Word(volume.cells, baseCell.x);
     Field s = {};
@@ -714,6 +723,13 @@ Field SampleVolume(GSProbeVolume volume, uint2 baseCell, float3 gridPosition, fl
         Field coarse = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,f,~0u,0,1,basis);
         support += AddLevel(s,coarse,remaining);
     }
+    // Normalize once, including when a missing parent leaves support below one.
+    // Keep the raw total for the Weights view.
+    if (s.total > 0 && s.total != 1)
+    {
+        s.lighting /= s.total;
+        s.reflected /= s.total;
+    }
     if (ProbeMode()==1 && child!=~0u) s.lighting = float4(.18,1,.52,0);
     else if (ProbeMode()==1) s.lighting = (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
         (.7+.3*float((cell.x+cell.y+cell.z)&1));
@@ -733,18 +749,18 @@ float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
     if (!globalParams.probeVolumes.count) return uncovered;
     GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
     float3 position = ProbeGridPosition(v,p);
-    uint2 baseCell;
-    if (!ProbeCovered(v,position,baseCell)) return uncovered;
+    ProbeLookup lookup;
+    if (!ProbeCovered(v,position,lookup)) return uncovered;
 
     // Test coverage at the true receiver. Do not jitter across a gap in the field.
     float3 samplePosition = ProbeGridPosition(v,p + offset);
-    if (!MoveProbeLookup(v,position,samplePosition,baseCell))
+    if (!MoveProbeLookup(v,samplePosition,lookup))
     {
         samplePosition = position;
         offset = 0;
     }
     float support;
-    Field local = SampleVolume(v,baseCell,samplePosition,p + offset,n,basis,support);
+    Field local = SampleVolume(v,lookup,samplePosition,p + offset,n,basis,support);
     bool diagnostic = ProbeMode() >= 1 && ProbeMode() <= 3;
     if (support <= 0 && !diagnostic) return uncovered;
     if (kNormalizeReflections)
@@ -753,9 +769,8 @@ float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
         float3 edge = min(position,v.extent-position);
         float3 cellsToEdge = edge * (float3(v.nx, v.ny, v.nz) - 1) / v.extent;
         float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
-        float4 live = float4(local.reflected, support) * fade;
-        float luma = dot(live.rgb, float3(.2126, .7152, .0722));
-        irradiance = float2(min(65504.f, luma / max(live.a, 1e-6f)), saturate(live.a));
+        float luma = dot(local.reflected, float3(.2126, .7152, .0722));
+        irradiance = float2(min(65504.f, luma), saturate(support * fade));
     }
     float4 lighting = local.lighting;
     if (ProbeMode() == 6)

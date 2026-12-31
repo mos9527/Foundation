@@ -513,6 +513,15 @@ namespace ProbeExample
         check(dim, false, 8);
         check(dim, false, 7, 5);
 
+        // At 4.93 m spacing the +Z face lies on the shared layer of tiles 2
+        // and 3. Rounding to either cell must still sample green layer 9.
+        v = {};
+        v.grid = {{-1, -1, -43.869995f}, {1, 1, 74.449997f}, {2, 2, 25}};
+        v.probes.resize(v.grid.Size());
+        for (uint32_t i = 0; i < v.probes.size(); ++i)
+            v.probes[i].rgb[i / 4 == 9 ? 1 : 0] = packHalf1x16(1.f);
+        check(float3(0, .28209479f, 0));
+
         // A child brick in the central subcell replaces the coarse and parent
         // coefficients. The other 26 subcells stay at the first refinement level.
         v = {};
@@ -541,6 +550,40 @@ namespace ProbeExample
             check(.28209479f * float3(1, 2, 4), true);
             v.samplePositions[8] = float3(0);
             check(float3(0), true);
+        }
+
+        // Red base, green 3x, blue 9x. After the .065 / 3 bias the cube face is
+        // 1/6 m into the refined cell. The two fades give fractions (25,1,1)/27.
+        v = {};
+        v.grid = {{-1.5f, -1.5f, -2.645f}, {1.5f, 1.5f, 3.355f}, {2, 2, 3}};
+        v.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
+        v.probes.resize(14);
+        v.validity = {0x3fffu};
+        v.cells = {~0u, 0};
+        v.children.resize(27, ~0u);
+        v.children[4] = 1;
+        v.bricks.resize(2);
+        for (uint32_t i = 0; i < 12; ++i)
+            v.probes[i].rgb[0] = packHalf1x16(1.f);
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            std::fill_n(v.bricks[i].index, 64, 12 + i);
+            v.probes[12 + i].rgb[1 + i] = packHalf1x16(1.f);
+        }
+        v.cellVisibility.resize(2 + 2 * 27);
+        v.cellVisibility[1].fill(0xf0); // Surviving Z weights are 1/18, 1/6 and 1.
+        v.cellVisibility[2 + 4].fill(0xf0);
+        v.cellVisibility[2 + 27 + 4].fill(255);
+        check(.28209479f * float3(25, 3, 18) / 46.f);
+        v.cellVisibility[1].fill(0); // A missing base must not darken the two finer levels.
+        check(.28209479f * float3(0, 3, 18) / 21.f);
+        v.cellVisibility[2 + 4].fill(0);
+        check(.28209479f * float3(0, 0, 1));
+        if (ctx.device->GetCapabilities().raytracingInline)
+        {
+            // Block only the lower base corners. Both refined levels are fully visible.
+            std::fill_n(v.samplePositions.begin(), 8, float3(0));
+            check(.28209479f * float3(25, 18, 18) / 61.f, true);
         }
 
         // The normal bias takes the face to the upper Z bound. Only the last layer has weight.

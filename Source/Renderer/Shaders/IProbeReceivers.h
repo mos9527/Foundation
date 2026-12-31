@@ -38,11 +38,11 @@ float4 SurveyReceiver(ProbeTask task, uint lane)
     if (cosine <= 0 || !all(isfinite(h.normal))) return 0;
     GSProbeVolume volume = receiverVolume[0];
     float3 x = ProbeGridPosition(volume, h.position);
-    uint2 baseCell;
-    if (!ProbeCovered(volume,x,baseCell)) return 0;
+    ProbeLookup lookup;
+    if (!ProbeCovered(volume,x,lookup)) return 0;
     ProbeBasis basis = {task.id};
     float support;
-    float a = SampleVolume(volume, baseCell, x, h.position, h.normal, basis, support).lighting.x;
+    float a = SampleVolume(volume, lookup, x, h.position, h.normal, basis, support).lighting.x;
     // Convert solid angle to surface area. Limit grazing outliers.
     float area = hit.hitT * hit.hitT / max(cosine, .05f);
     influence[lane] = a * a;
