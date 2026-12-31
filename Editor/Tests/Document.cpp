@@ -798,6 +798,37 @@ namespace
         CHECK(info->Shell(17) == MeshShell::Ambiguous);
     }
 
+    void CheckSparseProbeGrid()
+    {
+        // Exercise full-width coordinates without allocating the gap. High X bits
+        // must not alias Y when merging adjacent corners.
+        constexpr uint32_t n = (1u << 20) + 2;
+        CHECK((FProbeGrid{float3(0), float3(101), uint3(102)}.Size() == 102u * 102 * 102));
+        FProbeVolume v;
+        v.grid = {float3(0), float3(n - 1), uint3(n)};
+        Vector<uint3> cells({{2, 0, 0}, {3, 0, 0}, {3, 1, 1}, uint3(n - 2)}, GLOBAL_ALLOC);
+        CHECK(v.grid.ValidBounds() && !v.grid.Size());
+        CHECK(!FProbeSparseGrid::Build(v.grid, cells, 25));
+        v.sparse = FProbeSparseGrid::Build(v.grid, cells, 26);
+        CHECK(v.BaseCount() == 26 && v.BaseCellCount() == 4 && v.CoarseTileCount() == 3);
+        CHECK(v.sparse->vertices.back() == uint3(n - 1));
+        CHECK(v.BaseCellAt(uint3(n - 1)) == ~0u && v.BaseCellAt({2, 1, 0}) == ~0u);
+        for (uint32_t i = 0; i < cells.size(); ++i)
+        {
+            CHECK(v.BaseCellAt(cells[i]) == i);
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                uint3 c(k & 1, (k >> 1) & 1, k >> 2);
+                CHECK(v.sparse->vertices[v.BaseCorner(i, c)] == cells[i] + c);
+            }
+        }
+        // Shared face across a tile boundary, then a shared edge.
+        CHECK(v.BaseCorner(0, uint3(1)) == v.BaseCorner(1, {0, 1, 1}));
+        CHECK(v.BaseCorner(1, {0, 1, 1}) == v.BaseCorner(2, uint3(0)));
+        std::swap(cells[0], cells[1]);
+        CHECK(!FProbeSparseGrid::Build(v.grid, cells));
+    }
+
     void CheckProbeNodes()
     {
         SceneData scene;
@@ -813,6 +844,7 @@ namespace
         CHECK(grid.Step() == float3(1));
         auto baked = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         baked->grid = grid;
+        CHECK(baked->SetFullCoverage());
         baked->layoutHash = scene.ProbeLayout().hash;
         scene.probes.field = baked;
         CHECK(scene.ProbeGridMatches());
@@ -1302,6 +1334,7 @@ namespace
         reflection.reflection.capture = capture;
         auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         probes->grid = {{0, 0, 0}, {2, 2, 2}, {2, 2, 2}};
+        CHECK(probes->SetFullCoverage());
         probes->probes.resize(8);
         probes->probes[3].rgb[0] = 0x3800;
         probes->validity = {0xbfu};
@@ -1651,6 +1684,7 @@ namespace
         auto layout = scene.ProbeLayout();
         auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         probes->grid = layout.grid;
+        CHECK(probes->SetFullCoverage());
         probes->layoutHash = layout.hash;
         probes->probes.resize(layout.grid.Size());
         probes->sourceHash = scene.ProbeSourceHash(*probes);
@@ -1692,6 +1726,7 @@ int main(int argc, char** argv)
         return 2;
     CheckHierarchySelection();
     CheckProbeTopology();
+    CheckSparseProbeGrid();
     CheckProbeNodes();
     CheckReflectionFit();
     CheckProbeSourceEdits();

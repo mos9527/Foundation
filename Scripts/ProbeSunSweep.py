@@ -45,7 +45,7 @@ def bake(exe, directory, budget_test):
 
 
 class Rooms:
-    """Read only the classified single-level Rooms layout in FAPV v13."""
+    """Read only the classified single-level Rooms layout in FAPV v15."""
 
     def __init__(self, directory):
         self.directory = directory
@@ -55,14 +55,17 @@ class Rooms:
         raw = (self.directory / f"{name}.fapv").read_bytes()
         dims = struct.unpack_from("<3I", raw, 48)
         n, bricks, children, flags = struct.unpack_from("<4I", raw, 96)
-        if (raw[:8] != b"FAPV\x0d\x00\x00\x00" or dims != (16, 7, 10)
+        if (struct.unpack_from("<4sI", raw) != (b"FAPV", 15) or dims != (16, 7, 10)
                 or (n, bricks, children, flags) != (1120, 0, 0, 7 if prt else 1)):
             raise ValueError(f"Unexpected Rooms layout in {name}")
         # After RGB SH: base cells, probe validity bits, padded cell masks, relocated positions.
         cells = 15 * 6 * 9
-        validity = 152 + 56 * n + 4 * cells
+        if struct.unpack_from("<I", raw, 152)[0] != cells:
+            raise ValueError(f"Unexpected base coverage in {name}")
+        sh = 156 + 12 * cells
+        validity = sh + 56 * n + 4 * cells
         end = validity + n // 8 + 4 * ((cells + 3) // 4) + n * 12
-        topology = raw[24:96] + raw[152 + 56 * n:end]
+        topology = raw[24:96] + raw[152:sh] + raw[sh + 56 * n:end]
         if len(raw) != end + (n * (234 + 270) if prt else 0):
             raise ValueError(f"Unexpected payload size in {name}")
         if self.topology is None:
@@ -76,7 +79,7 @@ class Rooms:
         def halves(offset, width):
             return np.frombuffer(raw, "<f2", n * width, offset).reshape(n, width)[self.valid].astype(float)
 
-        fixed = halves(152, 28)[:, :27].reshape(-1, 9, 3)
+        fixed = halves(sh, 28)[:, :27].reshape(-1, 9, 3)
         if not prt:
             return fixed
         # GPUScene/Probes.cpp Resolve, specialized to Rooms.cpp's constant sky and unit sun responses.

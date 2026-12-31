@@ -56,6 +56,20 @@ return {
     end
 }
 ]=])
+# The logical lattice spans billions of vertices. Inventory reports only
+# the two occupied base cells and their sixteen distinct corners.
+job(0 [=[{
+    "place":[{"asset":"Triangle.gltf","at":[0,0,0],"name":"Local"}],
+    "fitProbes":[{"spacing":1,"lower":[-4000,-4000,-4000],"upper":[-3999,-3999,-3999],"maxLevel":0},
+                 {"node":"Local","lower":[0,0,0],"upper":[1,1,1],"maxLevel":0}]
+}]=])
+string(JSON probes GET "${report}" probeField base)
+string(JSON cells GET "${report}" probeField cells)
+string(JSON tiles GET "${report}" probeField tiles)
+string(JSON nx GET "${report}" probeField counts 0)
+if(NOT probes EQUAL 16 OR NOT cells EQUAL 2 OR NOT tiles EQUAL 2 OR NOT nx EQUAL 4002)
+    message(FATAL_ERROR "Unexpected sparse probe inventory: ${report}")
+endif()
 job(0 [=[{
     "place":[{"asset":"Triangle.gltf","at":[0,0,0],"name":"Marker"}],
     "attach":[{"node":"Marker","script":"Controller.lua","fields":{"target":"Marker","speed":7}}],

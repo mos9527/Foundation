@@ -121,10 +121,22 @@ struct ProbeBakeSettings
     bool surfaceCache{true}; // Bake-only, biased reuse of indirect diffuse transfer at the first surface.
     LightSampler lightSamplerMode{LightSampler::BVH};
     uint32_t subdivisionLevels{1}; // Adaptive layouts support one or two 3x steps.
-    uint32_t maxProbes{}; // Zero allows up to four times the base count.
     bool collectDebug{}, retainSurfaces{};
     float sunHalfArc{}; // Degrees either side of the selected sun. Zero keeps the bounce fixed.
+
+    [[nodiscard]] FProbeStorage BaseStorage(uint64_t probes, uint64_t cells) const
+    {
+        return {.probes = probes, .baseCells = cells, .classified = visibility || adaptive, .octants = adaptive,
+                .transfer = precomputeRadianceTransfer, .sun = sunHalfArc > 0};
+    }
 };
+
+// Count the same covered cells and base vertices as Begin, without tracing.
+struct ProbeBaseStats
+{
+    uint32_t probes{}, cells{}, tiles{};
+};
+[[nodiscard]] ProbeBaseStats ProbeBaseLayout(ProbeBakeSettings const& input);
 
 // Advance on the render thread between scene commits. Keep the scene, pipeline cache
 // and job system alive through Finish or Cancel. Async callers poll once per frame.

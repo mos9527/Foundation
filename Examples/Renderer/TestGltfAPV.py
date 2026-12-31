@@ -39,18 +39,26 @@ def test(exe, root, viewer):
 
     run(bake, "--samples=65", "--bounces=1", "--no-surface-cache")
     data = field.read_bytes()
-    assert struct.unpack_from("<4sI", data) == (b"FAPV", 13)
+    assert struct.unpack_from("<4sI", data) == (b"FAPV", 15)
     margin = math.hypot(8, 4) * .01
     bounds = struct.unpack_from("<6f", data, 24)
     expected = [2-margin, -3-margin, 2-margin, 10+margin, 1+margin, 2+margin]
     assert max(abs(a-b) for a, b in zip(bounds, expected)) < 1e-5, bounds
     assert struct.unpack_from("<3I", data, 48) == (13, 8, 2)
-    count, _, _, flags, samples, bounces, options = struct.unpack_from("<7I", data, 96)
-    assert 208 <= count <= 4*208 and flags & 2 and options & 1 and (samples, bounces) == (65, 1)
+    count, bricks, _, flags, samples, bounces, options = struct.unpack_from("<7I", data, 96)
+    assert bricks > 0 and 208 + 26*bricks <= count <= 208 + 56*bricks
+    assert flags & 2 and options & 1 and not options >> 6 and (samples, bounces) == (65, 1)
     assert "Loaded APV" in run(load, "--frames=0")
     if viewer:
         run(load, "--frames=2")
         run("--frames=1")
+
+    # Neither an old file version nor undefined option bits are supported.
+    for offset, value in ((4, 14), (120, options | (1 << 8))):
+        invalid = bytearray(data)
+        struct.pack_into("<I", invalid, offset, value)
+        field.write_bytes(invalid)
+        run(load, "--frames=0", failure="invalid APV")
 
     static = (bake, "--spacing=2", "--levels=0", "--samples=64", "--bounces=0", "--no-prt")
     run(*static)
@@ -58,7 +66,11 @@ def test(exe, root, viewer):
     assert struct.unpack_from("<3I", data, 48) == (6, 4, 2)
     count, bricks, _, flags, samples, bounces, options = struct.unpack_from("<7I", data, 96)
     assert (count, bricks, samples, bounces) == (48, 0, 64, 0) and not (flags & 2 or options & 1)
-    assert any(data[152:152+count*56])
+    cells, = struct.unpack_from("<I", data, 152)
+    assert cells == 15
+    sh = 156 + 12 * cells
+    assert list(struct.iter_unpack("<3I", data[156:sh])) == [(x, y, 0) for y in range(3) for x in range(5)]
+    assert any(data[sh:sh+count*56])
     run(load, "--frames=0")
 
     run("--bake-apv", failure="Usage")
@@ -69,14 +81,14 @@ def test(exe, root, viewer):
     run(bake, "--grid", failure="--bake-lightmap")
     for invalid in ("--levels=3", "--samples=0", "--bounces=17", "--spacing=0", "--spacing=1m"):
         run(bake, invalid, failure="--spacing")
-    run(bake, "--budget=7", failure="probe budget")
+    run(bake, "--budget=7", failure="--budget option was removed")
     assert field.read_bytes() == data and scene.read_bytes() == original
 
     doc["scenes"][0]["extensions"]["EXT_foundation_environment"]["strength"] = 0
     scene.write_text(json.dumps(doc))
     run(load, "--frames=0", failure="does not match")
     run(*static)
-    assert not any(field.read_bytes()[152:152+count*56])
+    assert not any(field.read_bytes()[sh:sh+count*56])
     field.write_bytes(data[:-1])
     run(load, "--frames=0", failure="invalid APV")
     print("glTF APV integration checks passed.")

@@ -108,6 +108,7 @@ namespace
     {
         FProbeVolume field;
         field.grid = {{-2, -2, -2}, {2, 2, 2}, {3, 3, 3}};
+        CHECK(field.SetFullCoverage());
         field.probes.resize(field.grid.Size());
         for (auto& probe : field.probes) probe.rgb[0] = glm::packHalf1x16(1.f);
         ProbeVolumeHandle volume;

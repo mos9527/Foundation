@@ -18,11 +18,13 @@
 #pragma once
 #ifdef PROBE_RECEIVER
 // Bake-time lookup of a single probe's linear weight, without SH textures.
-ByteAddressBuffer spatial;
+StructuredBuffer<uint64_t> spatial;
 uint ProbeMode() { return 0; }
-// The bake owns one contiguous upload buffer. Only committed GPUScene
-// volumes use paged address tables.
-uint Word(uint base, uint offset = 0) { return spatial.Load(4 * (base + offset)); }
+// The baker publishes this address after subdivision and keeps it for every gather chunk.
+uint Word(uint base, uint offset = 0)
+{
+    return Ptr<uint, Access.Read, AddressSpace.Device>(spatial[0])[base + offset];
+}
 #else
 #include "ProbeSH.h"
 
@@ -85,14 +87,58 @@ float3 ProbeGridPosition(GSProbeVolume v, float3 world)
     return float3(dot(v.dual[0].xyz,d),dot(v.dual[1].xyz,d),dot(v.dual[2].xyz,d));
 }
 
-// Coverage is fixed at bake time. Fully covered fields omit the bitset.
-bool ProbeCovered(GSProbeVolume v, float3 x)
+#include "../../Resource/ProbeGrid.h"
+
+uint3 ProbeTilePosition(GSProbeVolume v, uint3 p)
 {
+    uint phase = v.tilePhase;
+    return p + (uint3(phase,phase >> 2,phase >> 4) & 3);
+}
+
+// Return the compact interpolation cell and the atlas tile together. The
+// immutable directory is at most half full. Missing tiles and holes within
+// occupied tiles both have an invalid cell ID.
+uint2 ProbeBaseCell(GSProbeVolume v, uint3 p)
+{
+    uint3 q = ProbeTilePosition(v,p);
+    uint3 key = q / 3;
+    uint slot = ProbeTileHash(key.x, key.y, key.z) & v.sparseMask;
+    [loop] for (;;)
+    {
+        uint at = slot * 4;
+        uint tile = Word(v.sparseTiles, at + 3);
+        if (tile == ~0u) return uint2(~0u);
+        if (all(key == uint3(Word(v.sparseTiles,at),Word(v.sparseTiles,at+1),Word(v.sparseTiles,at+2))))
+            return uint2(Word(v.tileCells,tile * 27 + Linear(q % 3,uint3(3))),tile);
+        slot = (slot + 1) & v.sparseMask;
+    }
+}
+
+uint3 ProbeCellAt(GSProbeVolume v, float3 x)
+{
+    uint3 dims = uint3(v.nx,v.ny,v.nz)-1;
+    return min(uint3(x / (v.extent / float3(dims))),dims-1);
+}
+
+bool ProbeCovered(GSProbeVolume v, float3 x, out uint2 address)
+{
+    address = uint2(~0u);
     if (any(x < 0) || any(x > v.extent)) return false;
-    if (v.coverage == ~0u) return true;
-    uint3 dims = uint3(v.nx, v.ny, v.nz) - 1;
-    uint cell = Linear(min(uint3(x / v.extent * dims), dims - 1), dims);
-    return (Word(v.coverage, cell >> 5) & (1u << (cell & 31))) != 0;
+    address = ProbeBaseCell(v,ProbeCellAt(v,x));
+    return address.x != ~0u;
+}
+
+// Jitter and normal bias usually stay within the same cell. Only re-probe
+// the directory on a crossing, and keep the original address on a miss.
+bool MoveProbeLookup(GSProbeVolume v, float3 from, float3 to, inout uint2 address)
+{
+    if (any(to < 0) || any(to > v.extent)) return false;
+    uint3 next = ProbeCellAt(v,to);
+    if (all(next == ProbeCellAt(v,from))) return true;
+    uint2 moved = ProbeBaseCell(v,next);
+    if (moved.x == ~0u) return false;
+    address = moved;
+    return true;
 }
 
 #ifdef PROBE_EXACT
@@ -148,18 +194,18 @@ void AddProbeLight(inout Field result, GSProbeVolume v, uint tile, float3 local,
 }
 #endif
 
-uint ProbeCellIndex(uint3 dims, uint3 cell, uint brick, uint3 local)
+uint ProbeCellIndex(GSProbeVolume v, uint baseCell, uint brick, uint3 local)
 {
-    return brick == ~0u ? Linear(cell, dims) : dims.x * dims.y * dims.z + brick * 27 + Linear(local, uint3(3));
+    return brick == ~0u ? baseCell : v.baseCells + brick * 27 + Linear(local, uint3(3));
 }
 
-uint ProbeCornerID(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local, uint3 corner)
+uint ProbeCornerID(GSProbeVolume v, uint tile, uint brick, uint3 local, uint3 corner)
 {
-    return brick == ~0u ? Linear(cell + corner, size) :
-        Word(volume.bricks, brick * 64 + Linear(local + corner, uint3(4)));
+    uint start = brick == ~0u ? v.coarseBricks : v.bricks;
+    return Word(start, (brick == ~0u ? tile : brick) * 64 + Linear(local + corner, uint3(4)));
 }
 
-uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local)
+uint ProbeValidityMask(GSProbeVolume volume, uint baseCell, uint tile, uint brick, uint3 local)
 {
     if (volume.validityBits == ~0u) return 255u;
 #if defined(PROBE_EXACT) || (!defined(RASTER_PROBES) && !defined(PROBE_METRICS) && !defined(FOG_PROBES))
@@ -170,13 +216,13 @@ uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick,
         [unroll] for (uint i = 0; i < 8; ++i)
         {
             uint3 corner = uint3(i, i >> 1, i >> 2) & 1;
-            uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
+            uint id = ProbeCornerID(volume, tile, brick, local, corner);
             mask |= ((Word(volume.validityBits, id / 32) >> (id & 31)) & 1u) << i;
         }
         return mask;
     }
 #endif
-    uint index = ProbeCellIndex(size - 1, cell, brick, local);
+    uint index = ProbeCellIndex(volume, baseCell, brick, local);
     return (Word(volume.validityBits, index / 4) >> (8 * (index & 3))) & 255u;
 }
 
@@ -276,9 +322,11 @@ uint ProbeGroups(GSProbeVolume volume, uint index, uint mask, float3 f)
 }
 #endif
 
-uint BrickAt(GSProbeVolume v, uint3 dims, uint3 p, bool nested)
+uint BrickAt(GSProbeVolume v, uint3 p, bool nested)
 {
-    uint brick = Word(v.cells, Linear(nested ? p / 3 : p, dims));
+    uint base = ProbeBaseCell(v,nested ? p / 3 : p).x;
+    if (base == ~0u) return ~0u;
+    uint brick = Word(v.cells, base);
     if (nested && brick != ~0u)
         brick = Word(v.children, brick * 27 + Linear(p % 3, uint3(3)));
     return brick;
@@ -403,10 +451,10 @@ int3 ForwardOctant(uint3 cell, uint3 bounds, uint3 octant, float3 projection, fl
 #endif
 
 Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float4 plane,
-                    uint3 cell, float3 f, uint brick, uint3 subCell, uint scale, ProbeBasis basis)
+                    uint3 cell, uint2 baseCell, float3 f, uint brick, uint3 subCell, uint scale, ProbeBasis basis)
 {
     bool fine = brick != ~0u;
-    uint3 local = cell % 3;
+    uint3 local = ProbeTilePosition(volume,cell) % 3;
     if (fine)
     {
         local = min(uint3(3*f), uint3(2));
@@ -431,13 +479,18 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             // Each mask addresses its own corners. On a crossing use the
             // destination tile and project onto the shared face or edge.
             uint3 moved = uint3(int3(current) + shift);
-            if (!fine) cell = moved;
+            if (!fine)
+            {
+                cell = moved;
+                baseCell = ProbeBaseCell(volume,cell);
+                if (baseCell.x == ~0u) return (Field)0;
+            }
             else if (any(moved / 3 != current / 3))
             {
-                brick = BrickAt(volume, size-1, moved / 3, scale == 9);
+                brick = BrickAt(volume, moved / 3, scale == 9);
                 if (brick == ~0u) return (Field)0;
             }
-            local = moved % 3;
+            local = fine ? moved % 3 : ProbeTilePosition(volume,moved) % 3;
             crossed = dot(uint3(abs(shift)), uint3(1,2,4));
             // Move the plane into the destination cell before clamping the SH position.
             cutoff -= dot(float3(shift), plane.xyz);
@@ -445,11 +498,10 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         }
     }
 #endif
-    uint3 coarse = (size + 1) / 3;
-    uint tile = fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse);
+    uint tile = fine ? volume.baseTiles + brick : baseCell.y;
     Field result = {};
 #ifdef PROBE_EXACT
-    uint mask = ProbeValidityMask(volume, size, cell, brick, local);
+    uint mask = ProbeValidityMask(volume, baseCell.x, tile, brick, local);
 #else
     CornerVisibility visibility;
     uint mask, cellIndex = 0;
@@ -457,7 +509,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     if (volume.visibility != ~0u && ProbeMode() != 2)
     {
         // Forward correction may have crossed into a different cell or brick.
-        cellIndex = ProbeCellIndex(size - 1, cell, brick, local);
+        cellIndex = ProbeCellIndex(volume, baseCell.x, brick, local);
         cutoff -= 1e-5 * scale;
         uint index = kProbeVisibilityWords * cellIndex;
         uint2 masks = uint2(Word(volume.visibility, index), Word(volume.visibility, index + 1));
@@ -476,7 +528,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     }
     else
     {
-        mask = ProbeValidityMask(volume, size, cell, brick, local);
+        mask = ProbeValidityMask(volume, baseCell.x, tile, brick, local);
         visibility = UnpackProbeMask(mask);
         if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
     }
@@ -518,7 +570,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (weight <= 0) continue;
         result.valid += weight;
 #if defined(PROBE_METRICS) || defined(PROBE_RECEIVER)
-        uint index = ProbeCornerID(volume, size, cell, brick, local, corner);
+        uint index = ProbeCornerID(volume, tile, brick, local, corner);
 #ifdef PROBE_RECEIVER
         // All corners enter the denominator. AddLevel merges duplicate IDs
         // across grid levels before the guide squares their combined weight.
@@ -541,7 +593,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         float3 target;
         if (volume.samplePositions != ~0u)
         {
-            uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
+            uint id = ProbeCornerID(volume, tile, brick, local, corner);
             uint base = volume.samplePositions;
             target = asfloat(uint3(Word(base, 3 * id), Word(base, 3 * id + 1), Word(base, 3 * id + 2)));
         }
@@ -596,7 +648,7 @@ float AddLevel(inout Field result, Field level, float fraction)
     return fraction;
 }
 
-Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
+Field SampleVolume(GSProbeVolume volume, uint2 baseCell, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
     uint3 dims = size-1;
@@ -609,7 +661,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
         float divisor = volume.children != ~0u ? 9 : (volume.bricks != ~0u ? 3 : 1);
         float3 biased = p + n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
         float3 lookup = ProbeGridPosition(volume,biased);
-        if (volume.coverage == ~0u || ProbeCovered(volume,lookup))
+        if (MoveProbeLookup(volume,gridPosition,clamp(lookup,0,volume.extent),baseCell))
         {
             p = biased;
             gridPosition = lookup;
@@ -630,7 +682,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     uint3 cell = min(uint3(x),dims-1);
     float3 f = x-float3(cell);
     uint brick = ~0u;
-    if (volume.cells != ~0u) brick = Word(volume.cells, Linear(cell,dims));
+    if (volume.cells != ~0u) brick = Word(volume.cells, baseCell.x);
     Field s = {};
     uint child = ~0u;
     support = 0;
@@ -645,21 +697,21 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
             {
                 float3 local = 3*f-float3(sub);
                 float weight = fineWeight * BrickBlend(volume,child,local);
-                Field detail = SampleLevelSH(volume,size,step,p,plane,cell,local,child,sub,9,basis);
+                Field detail = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,local,child,sub,9,basis);
                 support = AddLevel(s,detail,weight);
                 fineWeight -= support;
             }
         }
         if (fineWeight > 0)
         {
-            Field fine = SampleLevelSH(volume,size,step,p,plane,cell,f,brick,0,3,basis);
+            Field fine = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,f,brick,0,3,basis);
             support += AddLevel(s,fine,fineWeight);
         }
     }
     float remaining = 1 - support;
     if (remaining > 0)
     {
-        Field coarse = SampleLevelSH(volume,size,step,p,plane,cell,f,~0u,0,1,basis);
+        Field coarse = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,f,~0u,0,1,basis);
         support += AddLevel(s,coarse,remaining);
     }
     if (ProbeMode()==1 && child!=~0u) s.lighting = float4(.18,1,.52,0);
@@ -681,17 +733,18 @@ float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
     if (!globalParams.probeVolumes.count) return uncovered;
     GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
     float3 position = ProbeGridPosition(v,p);
-    if (!ProbeCovered(v,position)) return uncovered;
+    uint2 baseCell;
+    if (!ProbeCovered(v,position,baseCell)) return uncovered;
 
     // Test coverage at the true receiver. Do not jitter across a gap in the field.
     float3 samplePosition = ProbeGridPosition(v,p + offset);
-    if (v.coverage != ~0u && !ProbeCovered(v,samplePosition))
+    if (!MoveProbeLookup(v,position,samplePosition,baseCell))
     {
         samplePosition = position;
         offset = 0;
     }
     float support;
-    Field local = SampleVolume(v,samplePosition,p + offset,n,basis,support);
+    Field local = SampleVolume(v,baseCell,samplePosition,p + offset,n,basis,support);
     bool diagnostic = ProbeMode() >= 1 && ProbeMode() <= 3;
     if (support <= 0 && !diagnostic) return uncovered;
     if (kNormalizeReflections)

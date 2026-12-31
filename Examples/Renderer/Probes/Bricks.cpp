@@ -25,6 +25,7 @@ namespace ProbeExample
             auto& range = levels[level];
             range = {.first = uint32_t(vertices.size())};
             edges.clear();
+            uint3 offset = level == 0 ? field.sparse->phase * 3u : uint3(0);
             auto box = [&](uint3 origin)
             {
                 ++range.bricks;
@@ -36,15 +37,17 @@ namespace ProbeExample
                             p[(axis + 1) % 3] += side;
                         if (i & 2)
                             p[(axis + 2) % 3] += side;
-                        p = min(p, limit); // The atlas repeats boundary probes in partial base tiles.
+                        p = clamp(p, offset, limit + offset);
                         edges.push_back({p.x, p.y, p.z, axis});
                     }
             };
             if (level == 0)
             {
-                const uint3 tiles = (cells + 2u) / 3u;
-                for (uint32_t i = 0; i < tiles.x * tiles.y * tiles.z; ++i)
-                    box(coord(i, tiles) * side);
+                for (auto const& tile : field.sparse->tileCells)
+                {
+                    auto i = std::find_if(tile.begin(), tile.end(), [](uint32_t id) { return id != ~0u; });
+                    box((field.BaseCellPosition(*i) + field.sparse->phase) / 3u * side);
+                }
             }
             else if (level == 1 || !field.children.empty())
             {
@@ -53,7 +56,7 @@ namespace ProbeExample
                     uint32_t parent = field.cells[i];
                     if (parent == ~0u)
                         continue;
-                    uint3 origin = coord(i, cells) * 3u;
+                    uint3 origin = field.BaseCellPosition(i) * 3u;
                     if (level == 1)
                         box(origin);
                     else
@@ -68,9 +71,9 @@ namespace ProbeExample
             for (auto [x, y, z, axis] : edges)
             {
                 uint3 p{x, y, z};
-                vertex(p);
-                p[axis] += side;
-                vertex(min(p, limit));
+                vertex(p - offset);
+                p[axis] = (p[axis] / side + 1) * side;
+                vertex(min(p - offset, limit));
             }
             range.vertices = uint32_t(vertices.size()) - range.first;
         }
@@ -81,6 +84,7 @@ namespace ProbeExample
     {
         FProbeVolume field;
         field.grid = {{1, 2, 3}, {13, 8, 12}, {5, 2, 2}, mat3({0, 0, -1}, {0, 1, 0}, {1, 0, 0})};
+        CHECK(field.SetFullCoverage());
         Array<BrickOverlay::Level, 3> levels;
         auto v = BrickVertices(field, levels);
         // Two adjacent tiles share four edges. The partial tile must end on the volume face.

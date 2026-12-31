@@ -7,6 +7,19 @@ Vector<uint32_t> PackProbeVisibility(FProbeVolume const& volume);
 // per brick. A cell's integer origin is expressed in units of 1 / scale.
 namespace ProbeVisibility
 {
+    // The bake's receiver guide and runtime shading use the same logical IDs.
+    inline void UploadBaseGrid(FProbeVolume const& v, auto& row, auto&& upload)
+    {
+        row.baseCells = v.BaseCellCount();
+        row.baseTiles = v.CoarseTileCount();
+        auto& s = *v.sparse;
+        row.sparseTiles = upload(s.lookup);
+        row.sparseMask = uint32_t(s.lookup.size() - 1);
+        row.tileCells = upload(s.tileCells);
+        row.coarseBricks = upload(s.tiles);
+        row.tilePhase = s.phase.x | (s.phase.y << 2) | (s.phase.z << 4);
+    }
+
     inline uint32_t Linear(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     inline uint3 Unflatten(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
 
@@ -14,8 +27,8 @@ namespace ProbeVisibility
     {
         const uint3 dims = v.grid.counts - 1u;
         if (any(greaterThanEqual(p, dims * scale))) return ~0u;
-        uint32_t cell = Linear(p / scale, dims);
-        if (!v.CellCovered(cell)) return ~0u;
+        uint32_t cell = v.BaseCellAt(p / scale);
+        if (cell == ~0u) return ~0u;
         if (scale != 1)
         {
             if (v.cells.empty() || (scale == 9 && v.children.empty())) return ~0u;
@@ -30,12 +43,10 @@ namespace ProbeVisibility
 
     inline void ForEachCell(FProbeVolume const& v, auto&& visit)
     {
-        const uint3 dims = v.grid.counts - 1u;
         const uint32_t base = uint32_t(v.cells.size());
         for (uint32_t i = 0; i < base; ++i)
         {
-            if (!v.CellCovered(i)) continue;
-            auto p = Unflatten(i, dims);
+            auto p = v.BaseCellPosition(i);
             visit(i, p, 1);
             uint32_t brick = v.cells[i];
             if (brick == ~0u) continue;

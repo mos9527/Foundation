@@ -276,10 +276,22 @@ namespace Editor
             }
         };
 
+        uint32_t BaseProbeAt(FProbeVolume const& field, uint3 p)
+        {
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                uint3 corner(k & 1, (k >> 1) & 1, k >> 2);
+                auto cell = field.BaseCellAt(p - corner);
+                if (cell != ~0u) return field.BaseCorner(cell, corner);
+            }
+            return ~0u;
+        }
+
         void VisibilityTooltip(FProbeVolume const& field, ProbePreviewPush const& pc, uint3 p)
         {
             uint3 cell = p / pc.octants;
-            uint32_t i = pc.cellBase + Linear(cell, pc.shape / pc.octants);
+            uint32_t i = pc.cellBase ? pc.cellBase + Linear(cell, pc.shape / pc.octants) : field.BaseCellAt(cell);
+            if (i == ~0u) return;
             uint32_t octant = Linear(p % pc.octants, uint3(pc.octants));
             uint32_t mask =
                 pc.octants == 2 ? field.cellVisibility[i][octant] : (field.cellValidity[i / 4] >> (8 * (i % 4))) & 255u;
@@ -306,11 +318,8 @@ namespace Editor
             {
                 uint32_t relative = tile;
                 uint32_t coarse = count - uint32_t(field.bricks.size());
-                uint3 dims = (field.grid.counts + 1u) / 3u;
-                uint3 origin{relative % dims.x, relative / dims.x % dims.y, relative / (dims.x * dims.y)};
-                uint32_t id = relative < coarse
-                    ? Linear(min(origin * 3u + p % 4u, field.grid.counts - 1u), field.grid.counts)
-                    : field.bricks[relative - coarse].index[Linear(p % 4u, uint3(4))];
+                auto const& data = relative < coarse ? field.sparse->tiles[relative] : field.bricks[relative - coarse];
+                uint32_t id = data.index[Linear(p % 4u, uint3(4))];
                 ImGui::Text("Probe %u%s", id, field.ProbeValid(id) ? "" : " (invalid)");
                 if (relative >= coarse)
                     ImGui::Text("Brick %u", relative - coarse);
@@ -342,6 +351,8 @@ namespace Editor
             {
                 selectedField = scene.probeHandle;
                 selected = r.field->grid.counts / 2u;
+                if (BaseProbeAt(*r.field, selected) == ~0u)
+                    selected = r.field->sparse->vertices[r.field->BaseCount() / 2];
                 slices[kAtlasSlice] = slices[kVisibilitySlice] = brick = -1;
             }
             if (compact)
@@ -373,8 +384,7 @@ namespace Editor
         else if (atlas)
         {
             pc.shape = info.extent;
-            auto dims = (grid.counts + 1u) / 3u;
-            pc.tileCount = dims.x * dims.y * dims.z + uint32_t(field.bricks.size());
+            pc.tileCount = field.CoarseTileCount() + uint32_t(field.bricks.size());
             ImGui::TextWrapped("Atlas %u x %u x %u    %u tiles", pc.shape.x, pc.shape.y, pc.shape.z, pc.tileCount);
             constexpr const char* names[] = {"L0",        "L1 Y",      "L1 Z",          "L1 X",       "L2 XY",
                                              "L2 YZ",     "L2 Z2",     "L2 XZ",         "L2 X2 - Y2", "Sky L0",
@@ -478,7 +488,11 @@ namespace Editor
                 p[v] = uint32_t(std::round(uv.y * (pc.shape[v] - 1)));
                 if (ImGui::IsItemClicked())
                     selected = p;
-                ImGui::SetTooltip("Click to inspect base probe %u at (%u, %u, %u)", Linear(p, pc.shape), p.x, p.y, p.z);
+                auto id = BaseProbeAt(field, p);
+                if (id == ~0u)
+                    ImGui::SetTooltip("No probe at (%u, %u, %u)", p.x, p.y, p.z);
+                else
+                    ImGui::SetTooltip("Click to inspect base probe %u at (%u, %u, %u)", id, p.x, p.y, p.z);
             }
             else
             {
@@ -494,11 +508,14 @@ namespace Editor
         }
         if (light)
         {
-            auto id = Linear(selected, pc.shape);
-            pc.index = field.ProbeValid(id) ? id : ~0u;
+            auto id = BaseProbeAt(field, selected);
+            pc.index = id != ~0u && field.ProbeValid(id) ? id : ~0u;
             float3 world = grid.axes * (grid.lower + float3(selected) * grid.Step());
-            ImGui::TextWrapped("Probe %u%s    World (%.2f, %.2f, %.2f) m", id, pc.index == ~0u ? " (invalid)" : "",
-                               world.x, world.y, world.z);
+            if (id == ~0u)
+                ImGui::TextWrapped("No probe at (%.2f, %.2f, %.2f) m", world.x, world.y, world.z);
+            else
+                ImGui::TextWrapped("Probe %u%s    World (%.2f, %.2f, %.2f) m", id, pc.index == ~0u ? " (invalid)" : "",
+                                   world.x, world.y, world.z);
         }
         bool cross = light && pc.index != ~0u;
         if (visible || (cross && ImGui::IsRectVisible({width, width * .75f})))

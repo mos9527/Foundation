@@ -37,6 +37,7 @@ namespace Editor
                 ImGui::SetItemTooltip("Show diffuse probe volumes and reflection probe boxes.");
                 ImGui::MenuItem("Probe spheres", nullptr, &workspace.showProbeSpheres);
                 ImGui::MenuItem("Brick grid", nullptr, &workspace.showProbeBricks);
+                ImGui::MenuItem("Occupancy", nullptr, &workspace.showProbeOccupancy);
                 ImGui::EndMenu();
             }
             ImGui::MenuItem("Floor grid", nullptr, &workspace.showGrid);
@@ -1375,7 +1376,7 @@ namespace Editor
         const float renderWidth = side;
         const float minWidth = ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) +
                                2 * ImGui::GetStyle().FramePadding.x;
-        const float probeWidth = 3 * side + 2 * UI::Pixels(1);
+        const float probeWidth = 4 * side + 3 * UI::Pixels(1);
         const float queueWidth = v.pipeline == Pipeline::Raster ? side + gap : 0.f;
         const bool compactProbes = width < minWidth + probeWidth + gap + queueWidth;
         const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap

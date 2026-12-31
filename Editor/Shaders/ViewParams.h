@@ -43,6 +43,12 @@ struct LightGizmoPush
     float2 targetExtent;
 };
 
+struct ProbeBlockPush
+{
+    float4 halfX, halfY, halfZ;
+    float2 extent;
+};
+
 struct ProbeGizmoPush
 {
     float2 extent;
@@ -67,6 +73,7 @@ struct PickPush
 static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
               offsetof(DisplayPush, selectionAddress) == 120 && sizeof(DisplayPush) == 128);
 static_assert(sizeof(LightGizmoPush) == 24);
+static_assert(sizeof(ProbeBlockPush) == 56);
 static_assert(sizeof(ProbeGizmoPush) == 16);
 static_assert(sizeof(FocusGuidePush) == 48);
 static_assert(sizeof(PickPush) == 16);

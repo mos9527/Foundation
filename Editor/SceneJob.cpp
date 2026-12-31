@@ -266,7 +266,7 @@ namespace Editor
 
         void Fit(SceneData& scene, Json const& options)
         {
-            Keys(options, {"node", "spacing", "levels", "minLevel", "maxLevel", "maxProbes", "samples", "lower", "upper"});
+            Keys(options, {"node", "spacing", "levels", "minLevel", "maxLevel", "samples", "lower", "upper"});
             auto& regions = scene.probeRegions;
             int node = options.contains("node") ? FindNode(scene, options.at("node")) : -1;
             Require(node >= 0 || regions.size() <= 1, "Select a probe owner with 'node'.");
@@ -290,8 +290,6 @@ namespace Editor
             if (options.contains("maxLevel"))
                 region.maxLevel = Count(options.at("maxLevel"), 0, 2);
             Require(region.minLevel <= region.maxLevel, "Minimum probe subdivision exceeds the maximum.");
-            if (options.contains("maxProbes"))
-                s.maxProbes = Count(options.at("maxProbes"), 0, 1u << 20);
             if (options.contains("samples"))
             {
                 s.samples = Count(options.at("samples"), 1, 1u << 20);
@@ -312,7 +310,7 @@ namespace Editor
             Require(scene.SetProbeWorldGrid(region, grid), "Invalid probe axes or singular parent.");
             if (region.node < 0)
                 scene.CreateProbeOwner(region);
-            Require(scene.ProbeWorldGrid(region).Size(), "Invalid or oversized probe bounds.");
+            Require(scene.ProbeWorldGrid(region).ValidBounds(), "Invalid or oversized probe bounds.");
             if (!scene.ProbeGridMatches())
                 s.field.reset();
         }
@@ -353,7 +351,9 @@ namespace Editor
             }
             auto layout = scene.ProbeLayout();
             auto& field = scene.probes.field;
-            result["probeField"] = {{"base", layout.grid.Size()}, {"counts", XYZ(layout.grid.Size() ? layout.grid.counts : uint3(0))},
+            auto base = ProbeBaseLayout(ProbeSettings(scene.probes, layout));
+            result["probeField"] = {{"base", base.probes}, {"cells", base.cells}, {"tiles", base.tiles},
+                                    {"counts", XYZ(layout.grid.ValidBounds() ? layout.grid.counts : uint3(0))},
                                     {"spacing", scene.probes.spacing}, {"baked", field ? field->probes.size() : 0},
                                     {"bricks", field ? field->bricks.size() : 0}};
             result["lightmap"] = scene.lightmap.field ? scene.lightmap.field->size : 0;
@@ -422,7 +422,7 @@ namespace Editor
                     for (auto const& box : fit) Fit(scene, box);
                 else
                     Fit(scene, fit);
-                Require(scene.ProbeLayout().grid.Size(), "Invalid, hidden or oversized scene probe grid.");
+                Require(ProbeBaseLayout(ProbeSettings(scene.probes, scene.ProbeLayout())).probes, "Invalid, hidden or oversized scene probe grid.");
             }
             // Edits must also work on machines with an earlier local bake.
             if (job.contains("place") || job.contains("excludeGI") || job.contains("fitProbes"))

@@ -8,7 +8,7 @@ Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space 
 
 [Dynamic.cpp](Renderer/Dynamic.cpp) updates tree branches on the CPU and leaves in a compute shader. Run `ExampleRenderer_Dynamic --test` to check visibility and motion vectors for both streams offscreen.
 
-Rebuild shaders and recook older desktop scenes for FSCN v46. The editor regenerates rigid mesh products with APV topology data. Rebake diffuse probes into a single FAPV v13 field.
+Rebuild shaders and recook older desktop scenes for FSCN v46. The editor regenerates rigid mesh products with APV topology data. Rebake diffuse probes into a single FAPV v15 field.
 
 ## Raster material gallery
 
@@ -142,10 +142,10 @@ Use **M** for the legacy march (`--march`), **I** for indirect light at the sele
 
 The Cornell example keeps SSR, SSGI, GTAO and RELAX off in Raster so the probe field supplies the indirect diffuse lighting. Direct shadows use full-resolution ray queries with tiled light evaluation. Use `--no-ray-shadows` to disable live ray shadows independently. To isolate the field, run `--mode=raster --preset=emitter` for mesh lighting alone or `--mode=raster --preset=bounce` and press **P** to compare the two plumes.
 
-| Bake quality | Base grid | Adaptive levels | Probe limit | Paths per probe | Bounces |
-|---|---:|---:|---:|---:|---:|
-| `--apv-quality=high` (default) | 19³ | 2 | 20,480 | 32,768 | 6 |
-| `--apv-quality=fast` | 10³ | 1 | 2,400 | 4,096 | 4 |
+| Bake quality | Base grid | Adaptive levels | Paths per probe | Bounces |
+|---|---:|---:|---:|---:|
+| `--apv-quality=high` (default) | 19³ | 2 | 32,768 | 6 |
+| `--apv-quality=fast` | 10³ | 1 | 4,096 | 4 |
 
 Use `--apv-samples=N` to override the path count. Raster bakes the static room once per lighting preset and blocker state in the current run. Smoke animation, camera motion and panes reuse the field. Glow and `--no-lights` skip the bake. Use `--no-apv` to disable all probes. A fresh bake needs inline ray tracing. A matching `--apv-load` file takes precedence over bake settings, including on devices without inline ray tracing. Preset, blocker and mixed light count must match. The HUD shows the active field's probe count and path count.
 
@@ -188,7 +188,7 @@ The desktop [glTF viewer](Renderer/Gltf.cpp) can bake a static glTF or GLB witho
 The second command checks that the field matches the imported scene, then opens the orbit viewer with the scene's lights and baked diffuse GI instead of screen-space GI. Add `--frames=0` for a CPU-only check. Rebuild the field after changing geometry, transforms, materials, textures or lighting.
 
 - The grid covers the world bounds plus 1% of the diagonal on each side (at least 1 cm). By default the longest side spans 12 base cells. Use `--spacing=2` to limit base spacing to two metres instead.
-- `--levels=0|1|2` sets the subdivision depth (default 1). `--budget=N` caps total probes and must fit the base grid. Zero uses up to four times the base count.
+- `--levels=0|1|2` sets the subdivision depth (default 1). Each cell refines independently within this depth. The APV `--budget` option has been removed.
 - Defaults are `--samples=4096 --bounces=4` with sky transfer and a diffuse surface cache. Use `--no-prt` for static SH or `--no-surface-cache` to skip cache training.
 
 Run `python Examples/Renderer/TestGltfAPV.py out/build/x64-Release/bin/ExampleRenderer_Gltf.exe` from the repository root. Append `--viewer` to exercise the raster preview too.
@@ -225,7 +225,7 @@ Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU 
 
 ## Baked diffuse probes
 
-Build `ExampleRenderer_Probes` and launch it without arguments to explore the [rotunda](Renderer/Probes/Rotunda.cpp). Its stepped base, open colonnade and hollow roof surround a moving receiver. The default rotunda bake uses a 13 × 10 × 13 grid, two refinement levels, 1,024 gather paths per probe and a cap of 40,960 probes. The sun starts at −30°. For scripted runs, specify `--scene=rotunda` on both bake and load. Commands with arguments default to [the original rooms](Renderer/Probes/Rooms.cpp) for compatibility.
+Build `ExampleRenderer_Probes` and launch it without arguments to explore the [rotunda](Renderer/Probes/Rotunda.cpp). Its stepped base, open colonnade and hollow roof surround a moving receiver. The default rotunda bake uses a 13 × 10 × 13 grid, two refinement levels and 1,024 gather paths per probe. The sun starts at −30°. For scripted runs, specify `--scene=rotunda` on both bake and load. Commands with arguments default to [the original rooms](Renderer/Probes/Rooms.cpp) for compatibility.
 
 ### Inspecting brick placement
 
@@ -239,7 +239,7 @@ From the executable directory, capture the same field with different overlays. H
 .\ExampleRenderer_Probes.exe --scene=rotunda --load=rotunda.fapv --bricks=l2 --width=1600 --capture=detail.png
 ```
 
-The header counts only refined bricks. **Base** counts the coarse atlas tiles, including partial tiles clipped to the field. Use `--levels=1` or `--levels=2` and `--budget=N` when baking to compare placement. The **Surface LOD** view (`--debug=1`) still shows the surface lookup, even when the outlines are off. See [the placement notes](../Source/Renderer/Rasterizer/APV_PLAN.md#lessons-from-unitys-enemies) for the comparison with Unity.
+The header counts only refined bricks. **Base** counts the coarse atlas tiles, including partial tiles clipped to the field. Use `--levels=1` or `--levels=2` when baking to compare placement. The **Surface LOD** view (`--debug=1`) still shows the surface lookup, even when the outlines are off. See [the placement notes](../Source/Renderer/Rasterizer/APV_PLAN.md#lessons-from-unitys-enemies) for the comparison with Unity.
 
 ### Two-room comparison
 
@@ -264,7 +264,7 @@ The interactive Rotunda starts with **TAA** enabled. Use `--no-taa` for a fixed 
 
 - For PRT, compare **Gather guide** modes with `--guide=uniform`, `--guide=transport`, `--guide=relit` or `--guide=receiver` (default). Transport learns from transfer coefficients. Relit estimates their contribution under two sky gradients and the baked sun positions using the scene's light scales. Receiver also traces 64 geometry rays per valid probe to estimate which directions matter to nearby surfaces. It falls back to Relit without surface support. Moving objects can favor different directions.
 - The three experimental guides reuse the first 64 uniform lighting paths and update during gathering. They work independently of adaptive stopping and the diffuse surface cache. For example, compare `--sun=0 --visibility-only --samples=4096 --training-samples=2048 --guide=receiver` with the same command using `--guide=relit`. See the [PRT experiments](../Source/Renderer/Rasterizer/PATH_GUIDED_BAKE_PLAN.md#b-path-guiding-for-relightable-probes).
-- Use `--uniform` for the original grid or `--visibility-only` for the same grid with classification and relocation. Set `--budget=4480` to cap the total number of probes. For static bakes (`--no-prt`), `--fixed` disables early convergence. To enable adaptive gathering for PRT or static lighting, use `--target-gather-rse=0.01 --samples=4096 --max-gather-samples=65536`. The gather continues from the minimum until each probe reaches 1% estimated RSE or its path limit.
+- Use `--uniform` for the original grid or `--visibility-only` for the same grid with classification and relocation. For static bakes (`--no-prt`), `--fixed` disables early convergence. To enable adaptive gathering for PRT or static lighting, use `--target-gather-rse=0.01 --samples=4096 --max-gather-samples=65536`. The gather continues from the minimum until each probe reaches 1% estimated RSE or its path limit.
 - **Light sampler** defaults to **Light BVH** for probe baking, independently of the camera. Use **Uniform (reference)** or `--uniform-lights` to compare light selection. The separate `--uniform` option controls probe placement.
 - The **Diffuse surface cache** is on by default for static and PRT bakes with at least one bounce. Each valid probe contributes extra paths to a shared cache before gathering. In path-budget mode, 4,096 gather paths give an automatic budget of 2,048 training paths. Set **Training paths (0 = auto)** in the Editor or pass `--training-samples=8192` to vary training independently of `--samples`. Zero restores half the gather budget, rounded up. Reuse can soften nearby lighting changes. For reference bakes, pass `--no-surface-cache` or uncheck it in the Editor. Sky and sun relighting still work after saving and loading.
 - **Adaptive training** defaults to per-probe RSE with 1,024 initial paths per valid probe. For a fixed training budget with adaptive allocation, use `--adaptive-training --training-samples=2048 --initial-training-samples=1024 --target-cache-rse=0.1 --max-cell-samples=16384`. The baker shares the remaining budget across noisy surface cells. The Editor shows the mean cache relative standard error (RSE) at checkpoints. It weights measured cells by initial hit count. This estimate excludes spatial bias and cells without measurable energy.
@@ -304,19 +304,19 @@ Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot o
 
 Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Each box follows its owner and parents. The scene has one world-aligned grid. The Editor combines all visible boxes at bake time.
 
-The reader and writer support FAPV v13. Rebake older fields and recook scenes that embed them for FSCN v46.
+The reader and writer support FAPV v15. Rebake older fields and recook scenes that embed them for FSCN v46.
 
 Adaptive bakes store eight visibility masks per cell. Each mask records which corner probes the center of that octant can see. If the octant center is behind the surface, the lookup steps toward the front using the surface normal. Within the selected cell, diffuse lighting and sky occlusion share smoothly blended corner weights from centers on the receiver side. **Validity** shows probe classification. **Weights** shows the surviving interpolation weight. **Exact visibility (RT)** bypasses baked occlusion and tests valid probes at their final gather positions against the live scene. Thin or moving blockers and transitions between cells can still give different results.
 
-Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a scene probe cap and select **Bake scene**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
+Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose the base spacing and select **Bake scene**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
 
-Set **Base spacing** for the scene. The grid snaps outward to multiples of this spacing along each world axis. Each cell intersecting a box participates in the bake. Gaps still cost base grid storage and count toward the cap. Surfaces in uncovered cells use environment lighting.
+Set **Base spacing** for the scene. The grid snaps outward to multiples of this spacing along each world axis. Each cell intersecting a box participates in the bake. Each unique corner of the covered cells contributes one base probe. Empty distance adds no probe data. Every occupied tile of up to 3 × 3 × 3 cells uses a 4 × 4 × 4 atlas tile. Surfaces in uncovered cells use environment lighting.
 
-For local detail, keep a broad scene box, choose **Add volume** and fit the new box around the surfaces of interest. Set **Minimum detail** to require subdivisions and **Maximum detail** to allow further adaptive placement. At the default 2 m base spacing, 3× gives about 67 cm and 9× about 22 cm. In overlaps the baker takes the finer of each limit. It shares probes between neighboring bricks and rejects a cap that cannot fit all required levels. See [the authoring example](../Editor/Manual/Nodes.md#inspect-baked-diffuse-lighting).
+For local detail, keep a broad scene box, choose **Add volume** and fit the new box around the surfaces of interest. Set **Minimum detail** to require subdivisions and **Maximum detail** to allow further adaptive placement. At the default 2 m base spacing, 3× gives about 67 cm and 9× about 22 cm. In overlaps the baker takes the finer of each limit. Neighboring bricks share probes. Enable **Occupancy** in **Viewport gizmos** to view base tile occupancy or the 3× and 9× bricks as translucent blocks. See [the authoring example](../Editor/Manual/Nodes.md#inspect-baked-diffuse-lighting).
 
 The viewport toolbar's **Bake** button updates the whole scene and fits the scene on first use. Click the progress button to cancel, or the gear to open the settings. The camera button renders a still.
 
-Use the three buttons beside the shading modes, **View → Diffuse probe gizmos**, or the **Viewport gizmos** section of the bake panel to toggle each overlay. Drag a mint face handle in perspective or orthographic view to resize the next bake. Press **Escape** to cancel a drag. The current field stays in place until you bake again.
+Use the four buttons beside the shading modes, **View → Diffuse probe gizmos**, or the **Viewport gizmos** section of the bake panel to toggle each overlay. Drag a mint face handle in perspective or orthographic view to resize the next bake. Press **Escape** to cancel a drag. The current field stays in place until you bake again.
 
 **Probe spheres** show the scene’s resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples during the bake session. Reloaded fields show the original lattice positions and saved validity. **Brick grid** draws the base lattice in blue, 3× subdivisions in orange and 9× subdivisions in green. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
 

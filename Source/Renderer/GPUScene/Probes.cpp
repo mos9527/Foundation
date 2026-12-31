@@ -24,12 +24,53 @@
 #include "Details.hpp"
 #include "ProbeVisibility.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 228 && sizeof(float3) == 12);
+static_assert(sizeof(GSProbeVolume) == 252 && sizeof(float3) == 12);
+
+namespace
+{
+    uint3 ProbeAtlasExtent(FProbeVolume const& v)
+    {
+        const uint64_t tiles = v.CoarseTileCount() + v.bricks.size();
+        uint32_t side = 1;
+        while (uint64_t(side) * side * side < tiles) ++side;
+        return uint3(side, side, uint32_t((tiles + side * side - 1) / (side * side))) * 4u;
+    }
+
+    RHITextureDesc ProbeAtlasPlane(uint3 extent, uint32_t plane)
+    {
+        return {.resource = {.userData = GPUScene::kTextureAllocationTag},
+                .dimension = RHITextureDimension::E3D,
+                .usage = RHITextureUsageBits::TransferDestination | RHITextureUsageBits::SampledImage,
+                .extent = extent, .format = plane == 0 ? RHIResourceFormat::E5B9G9R9Ufloat
+                    : plane == 9 ? RHIResourceFormat::R16SignedFloat : RHIResourceFormat::R16G16B16A16SignedFloat};
+    }
+}
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
     if (!source.Valid())
         return Result::InvalidInput;
+    // A sparse field can have many partial tiles. Check the padded atlas before
+    // copying the field or allocating CPU staging for its seven lighting planes.
+    auto* device = mImpl->mDevice;
+    const auto extent = ProbeAtlasExtent(source);
+    const uint64_t texels = uint64_t(extent.x) * extent.y * extent.z;
+    if (any(greaterThan(extent, uint3(device->GetCapabilities().maxImageDimension3D))) ||
+        texels * 13 > UINT32_MAX || texels > SIZE_MAX / 48)
+        return Result::OutOfMemory;
+    const bool sky = !source.transfer.empty();
+    if (extent != mImpl->mProbeAtlasExtent || mImpl->mProbeAtlasImages.count != (sky ? 10u : 7u))
+    {
+        auto bytes = [&](uint32_t plane) { return device->GetMemoryRequirements(ProbeAtlasPlane(extent, plane)).size; };
+        const uint64_t required = bytes(0) + (sky ? 8 : 6) * bytes(1) + (sky ? bytes(9) : 0);
+        RHIDeviceMemoryStats memory(GLOBAL_ALLOC);
+        device->QueryMemoryStats(memory);
+        uint64_t available = 0;
+        for (auto const& heap : memory.heaps)
+            if (heap.deviceLocal && heap.heapSize > heap.allocationBytes)
+                available += heap.heapSize - heap.allocationBytes;
+        if (required > available) return Result::OutOfMemory;
+    }
     auto& slots = mImpl->mProbeSlots;
     uint32_t i = 0;
     while (i < slots.size() && slots[i].version)
@@ -271,24 +312,14 @@ namespace
 {
     // A tile covers three cells. The coarse lattice duplicates its boundary probes
     // just like the adaptive bricks, so no linear footprint can cross an atlas seam.
-    uint3 CoarseTiles(FProbeVolume const& v) { return (v.grid.counts + 1u) / 3u; }
     uint32_t Product(uint3 n) { return n.x * n.y * n.z; }
     using ProbeVisibility::Linear;
     using ProbeVisibility::Unflatten;
 
-    FProbeBrick TileIndices(FProbeVolume const& v, uint32_t tile)
+    FProbeBrick const& TileIndices(FProbeVolume const& v, uint32_t tile)
     {
-        auto dims = CoarseTiles(v);
-        if (tile >= Product(dims))
-            return v.bricks[tile - Product(dims)];
-        uint3 origin = 3u * Unflatten(tile, dims);
-        FProbeBrick b;
-        for (uint32_t i = 0; i < 64; ++i)
-        {
-            uint3 p = min(origin + Unflatten(i, uint3(4)), v.grid.counts - 1u);
-            b.index[i] = Linear(p, v.grid.counts);
-        }
-        return b;
+        uint32_t coarse = v.CoarseTileCount();
+        return tile < coarse ? v.sparse->tiles[tile] : v.bricks[tile - coarse];
     }
 
     void PackSkyTile(uint16_t* sky, uint3 extent, uint32_t tile, FProbeVolume const& v, FProbeBrick const& b)
@@ -444,12 +475,8 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
         res.probeSunUnavailable = previous.probeSunUnavailable;
         return false;
     }
-    uint32_t tiles = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
-    uint32_t side = 1;
-    while (uint64_t(side) * side * side < tiles) ++side;
-    atlas.extent = uint3(side, side, uint32_t((tiles + side * side - 1) / (side * side))) * 4u;
-    CHECK_MSG(uint64_t(atlas.extent.x) * atlas.extent.y * atlas.extent.z <= UINT32_MAX / 8,
-              "Probe atlas exceeds the upload address space");
+    uint32_t tiles = v.CoarseTileCount() + uint32_t(v.bricks.size());
+    atlas.extent = ProbeAtlasExtent(v);
     atlas.l0.resize(Product(atlas.extent));
     atlas.bands.resize(size_t(Product(atlas.extent)) * 24);
     atlas.hasSky = dynamic;
@@ -468,7 +495,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     {
         for (uint32_t i = uint32_t(begin); i < end; ++i)
         {
-            auto indices = TileIndices(v, i);
+            auto const& indices = TileIndices(v, i);
             PackTile(atlas.l0.data(), atlas.bands.data(), atlas.extent, i, indices, sh);
             if (!atlas.sky.empty())
                 PackSkyTile(atlas.sky.data(), atlas.extent, i, v, indices);
@@ -506,16 +533,10 @@ void GPUScene::Details::ResizeProbeAtlas(uint3 extent, bool sky)
     mTexture3DPool.Reserve(mTexture3DPool.GetStats().activeBindings + count);
     for (uint32_t i = 0; i < count; ++i)
     {
-        auto format = i == 0 ? RHIResourceFormat::E5B9G9R9Ufloat
-                    : i == 9 ? RHIResourceFormat::R16SignedFloat
-                             : RHIResourceFormat::R16G16B16A16SignedFloat;
-        auto texture = mDevice->CreateTexture({
-            .resource = {.userData = GPUScene::kTextureAllocationTag},
-            .dimension = RHITextureDimension::E3D,
-            .usage = RHITextureUsageBits::TransferDestination | RHITextureUsageBits::SampledImage,
-            .extent = extent, .format = format});
+        auto desc = ProbeAtlasPlane(extent, i);
+        auto texture = mDevice->CreateTexture(desc);
         texture->DebugSetObjectName(Format("Probe SH atlas {}", i).c_str());
-        auto view = texture->CreateTextureView({.format = format, .dimension = RHITextureDimension::E3D,
+        auto view = texture->CreateTextureView({.format = desc.format, .dimension = RHITextureDimension::E3D,
                                                 .range = RHITextureSubresourceRange::Create()});
         mProbeAtlasImages.slots[i] = mTexture3DPool.Allocate(std::move(texture), std::move(view));
     }
@@ -608,13 +629,14 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
                .atlasWidth = atlas.extent.x / 4u,
                .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
-               .coverage = upload(v.coverage), .cells = upload(v.cells), .bricks = upload(v.bricks),
+               .cells = upload(v.cells), .bricks = upload(v.bricks),
                .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(PackProbeVisibility(v)),
                .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
                .partitionLUT = partitionLUT, .cellPartitions = ~0u,
                .skyTextures = {~0u, ~0u, ~0u},
                .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u,
                .sharedFaces = upload(v.sharedFaces)};
+        ProbeVisibility::UploadBaseGrid(v, row, upload);
         if (!v.cellVisibility.empty())
         {
             uint32_t cells = uint32_t(v.cellVisibility.size());
@@ -633,10 +655,10 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);
         // A shared probe may have several copies. Any copy represents the same sphere.
         Vector<uint32_t> addresses(v.probes.size(), ~0u, mAllocator);
-        uint32_t tiles = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
+        uint32_t tiles = v.CoarseTileCount() + uint32_t(v.bricks.size());
         for (uint32_t tile = 0; tile < tiles; ++tile)
         {
-            auto indices = TileIndices(v, tile);
+            auto const& indices = TileIndices(v, tile);
             for (uint32_t k = 0; k < 64; ++k)
                 addresses[indices.index[k]] = tile * 64 + k;
         }

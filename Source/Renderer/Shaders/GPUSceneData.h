@@ -49,7 +49,6 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float3 atlasInvExtent;
     FND_GPU_PUBLIC uint32_t atlasTextures[7]; // RGB9E5 L0 followed by six RGBA16F planes.
     FND_GPU_PUBLIC uint32_t children;
-    FND_GPU_PUBLIC uint32_t coverage FND_GPU_DEFAULT(~0u); // Optional bit per base cell.
     FND_GPU_PUBLIC uint32_t cells, bricks; // Absolute word offsets, ~0u for a uniform field.
     FND_GPU_PUBLIC uint32_t brickNeighbors; // One word per brick, missing neighbors in a 3^3 stencil.
     FND_GPU_PUBLIC uint32_t visibility; // kProbeVisibilityWords per cell, ~0u if absent.
@@ -61,6 +60,9 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.
     FND_GPU_PUBLIC uint32_t samplePositions FND_GPU_DEFAULT(~0u); // Three FP32 words per probe, ~0u for lattice positions.
     FND_GPU_PUBLIC uint32_t sharedFaces FND_GPU_DEFAULT(~0u); // Sparse changes to the cell octant masks.
+    FND_GPU_PUBLIC uint32_t sparseTiles; // Open-addressed uint4(X,Y,Z,tile) table.
+    FND_GPU_PUBLIC uint32_t sparseMask, tileCells, coarseBricks, tilePhase;
+    FND_GPU_PUBLIC uint32_t baseCells, baseTiles;
 };
 
 // Dense live instance order. Only receivers have an alternate raster geometry offset.

@@ -548,7 +548,7 @@ namespace Editor
         if (!scene->environmentMap || !scene->useEnvironmentMap)
             return false;
         bool arc = scene->probes.field && scene->probes.field->AzimuthSun() &&
-                   (showProbeBounds || showProbeSpheres || showProbeBricks);
+                   (showProbeBounds || showProbeSpheres || showProbeBricks || showProbeOccupancy);
         bool sampling = false, raster = environmentPreview || arc || BakeModeLocked();
         auto require = [&](CameraView const& v)
         {

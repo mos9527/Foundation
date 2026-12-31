@@ -1,6 +1,7 @@
 #pragma once
 #include "ProbeBake.hpp"
 #include <bit>
+#include <tuple>
 
 // Offline union of placement requests. Each base cell owns a first-level
 // split bit and 27 possible child splits. No authoring boxes reach the GPU.
@@ -10,7 +11,6 @@ namespace ProbeSubdivision
     struct Cell
     {
         uint32_t required{}, allowed{};
-        bool covered{};
     };
 
     // Separating axes for an affine box (including skewed parents) against
@@ -74,15 +74,39 @@ namespace ProbeSubdivision
     struct Plan
     {
         Vector<Cell> cells{GLOBAL_ALLOC};
-        uint32_t firstCost{}, secondCost{}, secondLimit{~0u};
+        bool canRefine{};
+        FProbeStorage storage{};
+        float3 coveredExtent{};
 
-        bool Build(ProbeBakeSettings const& settings, uint32_t budget, FProbeVolume& v, String& error)
+        bool Place(ProbeBakeSettings const& settings, FProbeVolume& v, String& error)
         {
-            if (settings.regions.empty()) return true;
-            auto& grid = v.grid;
-            uint3 dims = grid.counts - 1u;
-            cells.resize(dims.x * dims.y * dims.z);
-            uint32_t covered = 0;
+            auto const& grid = v.grid;
+            if (!grid.ValidBounds())
+            {
+                error = "Invalid probe bounds or lattice coordinates.";
+                return false;
+            }
+            coveredExtent = grid.upper - grid.lower;
+            const uint3 dims = grid.counts - 1u;
+            auto tooLarge = [&]()
+            {
+                error = "The base grid exceeds the 1 GiB FAPV file limit. Increase spacing or reduce coverage.";
+                return false;
+            };
+            auto fitsBox = [&](uint3 n)
+            {
+                // Check before multiplying three potentially very distant extents.
+                if (uint64_t(n.x + 1) * (n.y + 1) > UINT32_MAX / (n.z + 1)) return false;
+                return settings.BaseStorage((n.x + 1) * (n.y + 1) * (n.z + 1), n.x * n.y * n.z).FitsFile();
+            };
+            if (settings.regions.empty())
+            {
+                if (!fitsBox(dims) || !v.SetFullCoverage()) return tooLarge();
+                return true;
+            }
+
+            HashMap<uint3, Cell, FProbeSparseGrid::Hash> occupied(GLOBAL_ALLOC);
+            Vector<Pair<uint3, uint3>> bounds(GLOBAL_ALLOC);
             for (auto const& r : settings.regions)
             {
                 if (grid.axes != mat3(1) || !r.box.ValidAxes() || r.minLevel < 0 || r.minLevel > r.maxLevel ||
@@ -100,83 +124,107 @@ namespace ProbeSubdivision
                     error = "A probe placement lies outside the scene lattice.";
                     return false;
                 }
-                for (uint32_t z = uint32_t(lo.z); z < uint32_t(hi.z); ++z)
-                    for (uint32_t y = uint32_t(lo.y); y < uint32_t(hi.y); ++y)
-                        for (uint32_t x = uint32_t(lo.x); x < uint32_t(hi.x); ++x)
+                bounds.emplace_back(uint3(lo), uint3(hi));
+                auto merge = [&](uint3 at, Cell& cell)
+                {
+                    float3 p(at);
+                    if (r.maxLevel >= 1) cell.allowed |= parent;
+                    if (r.minLevel >= 1) cell.required |= parent;
+                    if (r.maxLevel < 2) return;
+                    uint32_t mask = 0;
+                    if (!box.count && all(lessThanEqual(box.lower, p)) && all(greaterThanEqual(box.upper, p + 1.f)))
+                        mask = parent - 1;
+                    else
+                        for (uint32_t j = 0; j < 27; ++j)
                         {
-                            float3 p(x, y, z);
-                            if (!box.Touches(p, 1.f)) continue;
-                            auto& cell = cells[x + dims.x * (y + dims.y * z)];
-                            if (!cell.covered) ++covered;
-                            cell.covered = true;
-                            if (r.maxLevel >= 1) cell.allowed |= parent;
-                            if (r.minLevel >= 1) cell.required |= parent;
-                            if (r.maxLevel < 2) continue;
-                            uint32_t mask = 0;
-                            if (!box.count && all(lessThanEqual(box.lower, p)) && all(greaterThanEqual(box.upper, p + 1.f)))
-                                mask = parent - 1;
-                            else
-                                for (uint32_t j = 0; j < 27; ++j)
-                                {
-                                    auto sub = float3(j % 3, j / 3 % 3, j / 9);
-                                    if (box.Touches(p * 3.f + sub, 3.f)) mask |= 1u << j;
-                                }
-                            cell.allowed |= mask;
-                            if (r.minLevel == 2) cell.required |= mask;
+                            auto sub = float3(j % 3, j / 3 % 3, j / 9);
+                            if (box.Touches(p * 3.f + sub, 3.f)) mask |= 1u << j;
                         }
+                    cell.allowed |= mask;
+                    if (r.minLevel == 2) cell.required |= mask;
+                };
+                // Common fitted box. Generate the same sparse topology directly
+                // in canonical order without a transient cell map or sort.
+                if (settings.regions.size() == 1 && !box.count && uint3(lo) == uint3(0) && uint3(hi) == dims)
+                {
+                    if (!fitsBox(dims) || !v.SetFullCoverage()) return tooLarge();
+                    cells.resize(v.BaseCellCount());
+                    for (uint32_t i = 0; i < cells.size(); ++i) merge(v.BaseCellPosition(i), cells[i]);
+                    return true;
+                }
+                // Reject disjoint cubes before descending into a thin rotated box.
+                // Power-of-two scaling preserves the leaf SAT's face convention.
+                auto visit = [&](auto&& self, uint3 p, uint32_t side) -> bool
+                {
+                    if (any(greaterThanEqual(p, uint3(hi))) || any(lessThanEqual(p + side, uint3(lo)))) return true;
+                    if (box.count && !box.Touches(float3(p) / float(side), 1.f / float(side))) return true;
+                    if (side == 1)
+                    {
+                        merge(p, occupied[p]);
+                        // Distinct cells have distinct lower corners. Stop as soon as even those cannot fit.
+                        return settings.BaseStorage(occupied.size(), occupied.size()).FitsFile();
+                    }
+                    for (uint32_t i = 0; i < 8; ++i)
+                        if (!self(self, p + uint3(i & 1, i >> 1 & 1, i >> 2) * (side / 2), side / 2)) return false;
+                    return true;
+                };
+                uint3 span = uint3(hi - lo);
+                if (!box.count && !fitsBox(span)) return tooLarge();
+                if (!visit(visit, uint3(lo), std::bit_ceil(std::max({span.x, span.y, span.z})))) return tooLarge();
             }
-            if (!covered)
+            if (occupied.empty())
             {
                 error = "No base cells intersect the probe placements.";
                 return false;
             }
-            if (covered != cells.size())
+
+            // Size the surface cache using the union of occupied intervals on
+            // each axis. Distant placements must not coarsen local lighting.
+            for (int a = 0; a < 3; ++a)
             {
-                v.coverage.resize((cells.size() + 31) / 32, 0u);
-                for (uint32_t i = 0; i < cells.size(); ++i)
-                    if (cells[i].covered) v.coverage[i / 32] |= 1u << (i % 32);
+                std::sort(bounds.begin(), bounds.end(), [a](auto x, auto y) { return x.first[a] < y.first[a]; });
+                uint32_t end = 0, covered = 0;
+                for (auto [lo, hi] : bounds)
+                {
+                    if (hi[a] <= end) continue;
+                    covered += hi[a] - std::max(lo[a], end);
+                    end = hi[a];
+                }
+                coveredExtent[a] = grid.Step()[a] * covered;
             }
 
-            // Reserve the exact cost of both floors before ranking any optional
-            // bricks. Count each lattice vertex once and omit inherited corners.
-            auto cost = [&](uint32_t scale, bool required, uint32_t limit)
+            Vector<uint3> origins(GLOBAL_ALLOC);
+            origins.reserve(occupied.size());
+            for (auto const& [p, cell] : occupied) origins.push_back(p);
+            std::sort(origins.begin(), origins.end(), [](uint3 a, uint3 b)
+                { return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x); });
+            cells.reserve(origins.size());
+            for (auto p : origins) cells.push_back(occupied.at(p));
+            occupied.clear();
+            v.sparse = FProbeSparseGrid::Build(grid, std::move(origins));
+            if (!v.sparse || !settings.BaseStorage(v.BaseCount(), v.BaseCellCount()).FitsFile()) return tooLarge();
+            return true;
+        }
+
+        bool Measure(ProbeBakeSettings const& settings, FProbeVolume const& v, String& error)
+        {
+            storage = settings.BaseStorage(v.BaseCount(), v.BaseCellCount());
+            if (!settings.adaptive) return true;
+            canRefine = cells.empty();
+            auto minimum = storage;
+            for (auto cell : cells)
             {
-                HashSet<uint32_t> added(GLOBAL_ALLOC);
-                uint3 fine = dims * (3 * scale) + 1u;
-                for (uint32_t i = 0; i < cells.size(); ++i)
-                {
-                    uint32_t bits = required ? cells[i].required : cells[i].allowed;
-                    bits = scale == 1 ? (bits >> 27) : (bits & (parent - 1));
-                    if (!bits) continue;
-                    uint3 base(i % dims.x, i / dims.x % dims.y, i / (dims.x * dims.y));
-                    for (; bits; bits &= bits - 1)
-                    {
-                        uint32_t j = std::countr_zero(bits);
-                        uint3 p = base * scale + uint3(j % 3, j / 3 % 3, j / 9);
-                        for (uint32_t k = 0; k < 64; ++k)
-                        {
-                            uint3 q = p * 3u + uint3(k % 4, k / 4 % 4, k / 16);
-                            if (q % 3u == uint3(0)) continue;
-                            added.insert(q.x + fine.x * (q.y + fine.y * q.z));
-                        }
-                        if (added.size() > limit) return limit + 1;
-                    }
-                }
-                return uint32_t(added.size());
-            };
-            uint32_t extra = budget - grid.Size();
-            firstCost = cost(1, true, extra);
-            if (firstCost <= extra)
-                secondCost = cost(3, true, extra - firstCost);
-            if (firstCost + secondCost > extra)
+                canRefine |= cell.allowed != 0;
+                minimum.bricks += std::popcount(cell.required);
+                if (settings.subdivisionLevels == 2 && (cell.required & parent)) minimum.children += 27;
+            }
+            // Half-open brick lattices are disjoint. Only one of their 27 corners is inherited.
+            minimum.probes += 26 * minimum.bricks;
+            if (!minimum.FitsFile())
             {
-                error = "Required probe subdivisions exceed the scene budget. Raise the cap or lower the minimum level.";
+                error = "Minimum detail exceeds the 1 GiB FAPV file limit. Reduce coverage or increase spacing.";
                 return false;
             }
-            // A small 9x detail box may use only a fraction of the usual
-            // half-budget reservation. Release the rest for 3x placement.
-            if (settings.subdivisionLevels == 2 && secondCost < extra / 2)
-                secondLimit = cost(3, false, extra / 2);
             return true;
         }
     };

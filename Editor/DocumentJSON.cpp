@@ -662,7 +662,6 @@ namespace Editor
                              {"targetCacheRSE", s.targetCacheRSE},
                              {"absoluteTrainingTolerance", s.absoluteTrainingTolerance},
                              {"bounces", s.bounces},
-                             {"maxProbes", s.maxProbes},
                              {"visibility", s.visibility},
                              {"adaptiveSampling", s.adaptiveSampling},
                              {"precomputeRadianceTransfer", s.precomputeRadianceTransfer},
@@ -860,7 +859,7 @@ namespace Editor
                     }
                     r.minLevel = box.value("minLevel", 0);
                     r.maxLevel = box.value("maxLevel", 2);
-                    if (!r.grid.Size() || r.minLevel < 0 || r.maxLevel > 2 || r.maxLevel < r.minLevel)
+                    if (!r.grid.ValidBounds() || r.minLevel < 0 || r.maxLevel > 2 || r.maxLevel < r.minLevel)
                         throw std::runtime_error("invalid probe bounds or subdivision range");
                 }
                 auto& a = probes.settings;
@@ -888,7 +887,6 @@ namespace Editor
                 a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
                 a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
                 a.bounces = item.at("bounces");
-                a.maxProbes = item.at("maxProbes");
                 a.visibility = item.at("visibility");
                 a.adaptiveSampling = item.at("adaptiveSampling");
                 a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
@@ -909,7 +907,7 @@ namespace Editor
                       a.requiredConvergence && a.requiredConvergence <= 100 &&
                       a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
                       std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
-                      a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
+                      a.sunHalfArc >= 0 && a.sunHalfArc < 180))
                     throw std::runtime_error("invalid probe settings");
             }
             if (doc.contains("lightmap"))

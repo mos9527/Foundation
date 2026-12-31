@@ -48,7 +48,7 @@ namespace Editor
     {
         bool gizmos{true}, bones{}, showGrid{true}, showSceneStatistics{};
         bool showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
-        bool showProbeBounds{}, showProbeSpheres{}, showProbeBricks{};
+        bool showProbeBounds{}, showProbeSpheres{}, showProbeBricks{}, showProbeOccupancy{};
         int operation{};
     };
     struct Workspace : ViewportOverlays
@@ -319,6 +319,8 @@ namespace Editor
         void ExportReflectionHDR(char const* path);
         void AddReflectionProbe(int owner = -1);
         void DrawReflectionProbe(ScriptComponent& component);
+        int probeBlockLevel{};
+        float probeBlockOpacity{.15f};
         float probeDistance{30.f}, probeRadius{6.f}, probeSphereEV{};
         struct ProbeDrag
         {
@@ -346,10 +348,12 @@ namespace Editor
         Optional<FProbeVolume> pendingProbes;
         Optional<SceneProbes> bakingProbes;
         SceneProbeLayout bakingLayout;
+        uint64_t probeStatsHash{};
+        ProbeBaseStats probeStats{};
         bool importingProbe{};
         ProbeRegion& SelectedProbe();
         void RecordProbeEdit(char const* label);
-        void PublishProbes();
+        void PublishProbes(ProbeVolumeHandle next);
         void DrawProbes();
         void DrawProbeToolbar(int index, bool compact);
         void DrawProbeStatus(int index);

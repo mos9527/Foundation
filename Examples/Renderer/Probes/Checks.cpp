@@ -475,6 +475,7 @@ namespace ProbeExample
         auto check = [&](float3 light, bool exact = false, float ev = 0, uint32_t mode = 4)
         {
             ProbeVolumeHandle h;
+            CHECK(v.SetFullCoverage());
             if (!v.validity.empty())
                 v.samplePositions.resize(v.probes.size(), float3(0, 0, 1));
             CHECK(v.FinalizeSampling());
@@ -797,6 +798,7 @@ namespace ProbeExample
         float3 lower = min(point(16,16), point(46,46)) + spacing * (float3(0,0,.065f) - f);
         FProbeVolume v;
         v.grid = {lower, lower + float3(31,31,1) * spacing, {32,32,2}};
+        CHECK(v.SetFullCoverage());
         v.probes.resize(v.grid.Size());
         v.validity.resize(v.grid.Size() / 32);
         v.samplePositions.resize(v.probes.size());
@@ -934,6 +936,7 @@ namespace ProbeExample
             v.grid.counts = uint3(2);
             ++v.grid.counts[axis];
             v.grid.upper = float3(v.grid.counts - 1u);
+            CHECK(v.SetFullCoverage());
             v.probes.resize(v.grid.Size());
             v.samplePositions.resize(v.grid.Size());
             v.validity = {0xfffu};
@@ -948,13 +951,13 @@ namespace ProbeExample
             uint32_t tap = 7 ^ (1u << axis);
             Vector<ProbeVisibility::FaceMasks> masks(2, ProbeVisibility::FaceMasks{}, GLOBAL_ALLOC);
             ProbeVisibility::ResolveFace(v, tasks[0], 16, masks);
-            ProbeVisibility::PackFaces(v, masks);
+            CHECK(ProbeVisibility::PackFaces(v, masks));
             CHECK(v.sharedFaces.empty());
             ProbeVisibility::ResolveFace(v, tasks[0], 8, masks);
             CHECK(masks[1][axis * 2] == 1ull << (9 * tap));
             ProbeVisibility::ResolveFace(v, tasks[0], 0, masks);
             CHECK(masks[0][axis * 2 + 1] == 1ull << 63);
-            ProbeVisibility::PackFaces(v, masks);
+            CHECK(ProbeVisibility::PackFaces(v, masks));
             Vector<unsigned char> bytes(GLOBAL_ALLOC);
             FProbeVolume decoded;
             CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
@@ -975,6 +978,7 @@ namespace ProbeExample
         // with different physical probe IDs must not share a result.
         FProbeVolume split;
         split.grid = {{0, 0, 0}, {2, 1, 1}, {3, 2, 2}};
+        CHECK(split.SetFullCoverage());
         split.cells = {0, 1};
         split.children.assign(54, ~0u);
         split.children[2] = 2;
@@ -1004,7 +1008,9 @@ namespace ProbeExample
         uint32_t wall = 1;
         ProbeBakeSettings settings{.grid = {{-1,-1,-1},{1,1,1},{2,2,2}}, .samples = 64,
                                    .contributors = {&wall, 1}, .adaptive = true,
-                                   .precomputeRadianceTransfer = false, .surfaceCache = false, .maxProbes = 8};
+                                   .precomputeRadianceTransfer = false, .surfaceCache = false};
+        ProbePlacement baseOnly{settings.grid, 0, 0};
+        settings.regions = {&baseOnly, 1};
         FProbeVolume v;
         String error;
         FProbeDebug debug;
@@ -1030,7 +1036,7 @@ namespace ProbeExample
         CHECK(debug.leafCells == 1 && debug.disagreeingCells == 0);
         CHECK(std::ranges::all_of(v.cellVisibility[0], [](uint8_t mask) { return mask == 255; }));
         wall = 1;
-        settings.maxProbes = 64;
+        settings.regions = {};
         bake();
         CHECK(v.bricks.size() == 1 && debug.leafCells == 27 && debug.disagreeingCells == 9);
         CHECK(v.cellVisibility.size() == 28 && v.cellVisibility[0] == split);
@@ -1041,6 +1047,9 @@ namespace ProbeExample
         CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
         CHECK(decoded.cellVisibility == v.cellVisibility);
         CHECK(decoded.samplePositions.size() == v.probes.size() && decoded.samplePositions == v.samplePositions);
+        decoded.bakeOptions |= 1u << 8;
+        CHECK(!decoded.Valid());
+        decoded.bakeOptions = v.bakeOptions;
         CHECK(!DecodeProbeVolume({bytes.data(), bytes.size() - 1}, decoded));
         decoded.samplePositions[0].x = std::numeric_limits<float>::infinity();
         CHECK(!decoded.Valid());
@@ -1058,6 +1067,7 @@ namespace ProbeExample
         // the shared face are coarse. Test the two opposite stencil bits.
         FProbeVolume pair;
         pair.grid = {{0, 0, 0}, {2, 1, 1}, {3, 2, 2}};
+        CHECK(pair.SetFullCoverage());
         pair.probes.resize(pair.grid.Size());
         pair.validity = {0xffeu};
         pair.samplePositions.resize(pair.probes.size());
@@ -1241,6 +1251,7 @@ namespace ProbeExample
 
         FProbeVolume dark;
         dark.grid = {{-2, -2, -2}, {2, 2, 2}, {3, 3, 3}};
+        CHECK(dark.SetFullCoverage());
         dark.probes.resize(dark.grid.Size());
         ProbeVolumeHandle field;
         CHECK(gpu.Upload(dark, field) == GPUScene::Result::Ready);
@@ -1333,6 +1344,7 @@ namespace ProbeExample
     {
         FProbeVolume field;
         field.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
+        CHECK(field.SetFullCoverage());
         field.probes.resize(8);
         for (auto& probe : field.probes)
             for (int c = 0; c < 3; ++c)
@@ -1444,6 +1456,7 @@ namespace ProbeExample
         constexpr uint32_t w = 97, h = 81, pan = 24;
         FProbeVolume field;
         field.grid = {{-4, -4, -4}, {4, 4, 4}, {2, 2, 2}};
+        CHECK(field.SetFullCoverage());
         field.probes.resize(8);
         for (auto& probe : field.probes)
             probe.rgb[0] = packHalf1x16(1.f);
@@ -2022,6 +2035,7 @@ namespace ProbeExample
         // Sun transfer must still refresh the probe atlas on sub-threshold motion.
         FProbeVolume field;
         field.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
+        CHECK(field.SetFullCoverage());
         field.probes.resize(8);
         field.transfer.resize(8);
         field.sun.resize(8);
@@ -2477,13 +2491,13 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
-    // Both fixtures and the floor stay in place. Only one fixture emits, and the
-    // budget allows just one refined cell. It must follow the illuminated floor.
+    // Both fixtures and the floor stay in place. Check the receiving surface
+    // under each active emitter, with and without mesh-light clusters.
     static void CheckEmissivePlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         ProbeBakeSettings cfg{.grid = {{-2.625f, -.5f, -1.125f}, {2.625f, 1.3f, 1.125f}, {8, 4, 4}},
                               .samples = 64, .bounces = 0, .adaptive = true,
-                              .precomputeRadianceTransfer = false, .surfaceCache = false, .maxProbes = 128 + 56};
+                              .precomputeRadianceTransfer = false, .surfaceCache = false, .subdivisionLevels = 2};
         for (int side : {-1, 1})
             for (bool clusters : {false, true})
             {
@@ -2506,15 +2520,13 @@ namespace ProbeExample
                 FProbeVolume v;
                 String error;
                 CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, v, error));
-                CHECK(v.bricks.size() == 1 && v.probes.size() == cfg.maxProbes);
-                auto brick = std::ranges::find(v.cells, 0u);
-                CHECK(brick != v.cells.end());
-                uint32_t cell = uint32_t(brick - v.cells.begin());
-                CHECK((int(cell % 7) - 3) * side > 0 && cell / 7 % 3 == 0);
+                CHECK(v.Valid() && !v.children.empty());
+                uint32_t parent = v.cells[v.BaseCellAt({side < 0 ? 1u : 5u, 0u, 1u})];
+                CHECK(parent != ~0u);
+                CHECK(v.children[27 * parent + 1 + 3 * 2 + 9] != ~0u);
             }
     }
 
-    // With geometry-only placement this budget can concentrate the finest bricks on one slab.
     // A visible sky and a relightable black sky should both give detail to each lip.
     static void CheckSkyLipPlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
@@ -2532,11 +2544,11 @@ namespace ProbeExample
             ProbeBakeSettings cfg{.grid = {{-4, 0, -4}, {4, 3, 4}, {9, 4, 9}},
                                   .samples = 64, .bounces = 0, .adaptive = true,
                                   .precomputeRadianceTransfer = relightable, .surfaceCache = false,
-                                  .subdivisionLevels = 2, .maxProbes = 2200};
+                                  .subdivisionLevels = 2};
             FProbeVolume field;
             String error;
             CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, field, error));
-            CHECK(field.probes.size() <= cfg.maxProbes);
+            CHECK(field.Valid() && !field.children.empty());
             // The 0.6 m slot is centered at X=0. Walk its length just below the slabs
             // at X=±0.5, Y=2.2, in child column 1 and child row 0 of each parent.
             for (uint32_t x : {3u, 4u})
@@ -2569,44 +2581,71 @@ namespace ProbeExample
                               .precomputeRadianceTransfer = false, .surfaceCache = false, .subdivisionLevels = 2};
         FProbeVolume field;
         String error;
-        auto bake = [&](uint32_t cap)
+        auto bake = [&]
         {
-            cfg.maxProbes = cap;
             CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, field, error), "{}", error);
-            CHECK(field.Valid() && field.probes.size() == cap);
+            CHECK(field.Valid());
         };
-        for (uint32_t width : {2u, 3u})
+        bake();
+        CHECK(field.children.size() == 54 && field.cells[0] != ~0u && field.cells[1] != ~0u);
+        auto cell = [&](uint32_t x, uint32_t y, uint32_t z)
         {
-            // Two parents, then exactly one corner neighborhood or the union of all four.
-            uint32_t fine = 3 * width + 1, coarse = width + 1;
-            bake(7 * 4 * 4 + fine * 7 * fine - coarse * 3 * coarse);
-            CHECK(field.children.size() == 54 && field.bricks.size() == 2 + width * 2 * width);
-            auto cell = [&](uint32_t x, uint32_t y, uint32_t z)
-            {
-                return 27 * field.cells[x / 3] + x % 3 + 3 * y + 9 * z;
-            };
-            auto& masks = field.cellVisibility[2 + cell(2, 1, 1)];
-            CHECK(std::ranges::all_of(masks, [](uint8_t mask) { return mask == 0xcc; }));
-            for (uint32_t z = 0; z < width; ++z)
-                for (uint32_t y = 0; y < 2; ++y)
-                    for (uint32_t x = 1; x <= width; ++x)
-                        CHECK(field.children[cell(x, y, z)] != ~0u);
-            if (width == 3)
-            {
-                auto& left = field.bricks[field.children[cell(2, 1, 1)]];
-                auto& right = field.bricks[field.children[cell(3, 1, 1)]];
-                for (uint32_t i = 0; i < 16; ++i)
-                    CHECK(left.index[4 * i + 3] == right.index[4 * i]);
-            }
-        }
+            return 27 * field.cells[x / 3] + x % 3 + 3 * y + 9 * z;
+        };
+        auto& masks = field.cellVisibility[2 + cell(2, 1, 1)];
+        CHECK(std::ranges::all_of(masks, [](uint8_t mask) { return mask == 0xcc; }));
+        // All four junctions must get their full neighborhood, including diagonals.
+        for (uint32_t z = 0; z < 3; ++z)
+            for (uint32_t y = 0; y < 2; ++y)
+                for (uint32_t x = 1; x <= 3; ++x)
+                    CHECK(field.children[cell(x, y, z)] != ~0u);
+        auto& left = field.bricks[field.children[cell(2, 1, 1)]];
+        auto& right = field.bricks[field.children[cell(3, 1, 1)]];
+        for (uint32_t i = 0; i < 16; ++i)
+            CHECK(left.index[4 * i + 3] == right.index[4 * i]);
 
         // At the outer X/Y edge the smallest neighborhood is two cells along Z.
         cfg.grid = {{0, 0, -1}, {2, 1, 2}, {3, 2, 4}};
         cfg.subdivisionLevels = 1;
-        bake(cfg.grid.Size() + 4 * 4 * 7 - 2 * 2 * 3);
-        CHECK(field.bricks.size() == 2 && field.cells[0] != ~0u && field.cells[2] != ~0u);
-        bake(cfg.grid.Size() + 56);
-        CHECK(field.bricks.size() == 1);
+        bake();
+        CHECK(field.cells[0] != ~0u && field.cells[2] != ~0u);
+    }
+
+    // A narrow column repeats through four cells. Adding an unrelated box
+    // with mandatory 9x detail must not steal any of its local subdivision.
+    static void CheckColumnPlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box, float width)
+    {
+        auto scene = gpu.BeginScene(1, 1, 1, false);
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        scene.instances[0] = {.transform = {.5f, 2, .5f}, .scale = {width, 6, width}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(1)};
+        gpu.EndScene(scene);
+
+        ProbePlacement boxes[]{{{{0, 0, 0}, {1, 4, 1}}, 0, 2}, {{{4, 0, 0}, {5, 4, 1}}, 2, 2}};
+        ProbeBakeSettings cfg{.grid = {{0, 0, 0}, {5, 4, 1}, {6, 5, 2}},
+                              .samples = 64, .bounces = 0, .adaptive = true, .precomputeRadianceTransfer = false,
+                              .surfaceCache = false, .subdivisionLevels = 2};
+        String error;
+        uint32_t original[4]{};
+        for (uint32_t count : {1u, 2u})
+        {
+            cfg.regions = {boxes, count};
+            FProbeVolume field;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, field, error), "{}", error);
+            CHECK(field.Valid() && !field.children.empty());
+            for (uint32_t y = 0; y < 4; ++y)
+            {
+                auto parent = field.cells[field.BaseCellAt({0, y, 0})];
+                CHECK(parent != ~0u);
+                uint32_t mask = 0;
+                for (uint32_t i = 0; i < 27; ++i)
+                    if (field.children[27 * parent + i] != ~0u) mask |= 1u << i;
+                for (uint32_t row = 0; row < 3; ++row)
+                    CHECK_MSG(mask & (1u << (10 + 3 * row)), "Missing column subdivision at {} / {}, mask {}", y, row, mask);
+                if (count == 1) original[y] = mask;
+                else CHECK(original[y] == mask);
+            }
+        }
     }
 
     // Isolate fixed directional, point and emissive bounce in R, G and B.
@@ -3999,6 +4038,7 @@ namespace ProbeExample
         CheckPackedTAA(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
+        CHECK(a.SetFullCoverage());
         a.probes.resize(8);
         for (auto& probe : a.probes)
             for (int i = 0; i < 3; ++i)
@@ -4094,6 +4134,7 @@ namespace ProbeExample
         // the pixel in the diagonally opposite brick with two refined face neighbors.
         FProbeVolume corner;
         corner.grid = {{-1.5f, -1.5f, -.5f}, {1.5f, 1.5f, 1.5f}, {3, 3, 2}};
+        CHECK(corner.SetFullCoverage());
         const auto baseCount = corner.grid.Size();
         corner.probes.resize(baseCount + 1);
         corner.transfer.resize(baseCount + 1);
@@ -4135,18 +4176,39 @@ namespace ProbeExample
         // corners have valid (occluded) transfer. Check both sides of the mask.
         FProbeVolume partial;
         partial.grid = {{-1.25f, -1, -1}, {.75f, 1, 1}, {3, 2, 2}};
-        partial.probes.resize(12);
-        partial.transfer.resize(12);
-        partial.coverage = {1};
+        partial.probes.resize(8);
+        partial.transfer.resize(8);
+        partial.sparse = FProbeSparseGrid::Build(partial.grid, Vector<uint3>({uint3(0)}, GLOBAL_ALLOC));
         gpu.Retire(handle);
         CHECK(gpu.Upload(partial, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 255}});
-        partial.coverage = {2};
+        partial.sparse = FProbeSparseGrid::Build(partial.grid, Vector<uint3>({uint3(1, 0, 0)}, GLOBAL_ALLOC));
         gpu.Retire(handle);
         CHECK(gpu.Upload(partial, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 0}});
+        // Both distant tiles hash to the same slot in a four-entry table.
+        // Distinguish their lighting, then move one cell within the second
+        // tile and check that the resulting hole gets sky.
+        constexpr uint32_t farTile = 1302;
+        static_assert((ProbeTileHash(farTile, farTile, farTile) & 3) == 0);
+        const uint3 farCell(farTile * 3);
+        partial.grid = {float3(-.25f) - float3(farCell), float3(1.75f), farCell + 3u};
+        partial.probes.resize(16);
+        partial.transfer.resize(16);
+        for (uint32_t i = 0; i < 8; ++i)
+            partial.transfer[i].sky[0] = packHalf1x16(sqrt(4 * pi<float>()));
+        for (uint32_t shift = 0; shift < 2; ++shift)
+        {
+            auto p = farCell + uint3(shift, 0, 0);
+            partial.sparse = FProbeSparseGrid::Build(partial.grid, Vector<uint3>({uint3(0), p}, GLOBAL_ALLOC));
+            CHECK(partial.CoarseTileCount() == 2 && partial.BaseCellAt(p) == 1);
+            gpu.Retire(handle);
+            CHECK(gpu.Upload(partial, handle) == GPUScene::Result::Ready);
+            commit(true);
+            CheckProbePixels(ctx, gpu, {{32, 32, shift ? 255 : 0}});
+        }
         // Unsupported cells fall back to the open sky.
         corner.validity[0] = 0;
         CHECK(corner.FinalizeSampling());
@@ -4191,32 +4253,64 @@ namespace ProbeExample
             cfg.surfaceCache = false;
             cfg.adaptive = true;
             cfg.subdivisionLevels = 2;
-            cfg.maxProbes = 24 + 100 + 100;
+            constexpr uint32_t sharedCount = 20 + 100 + 100;
             FProbeVolume merged, reordered;
             CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
-            CHECK(merged.Valid() && merged.probes.size() == cfg.maxProbes && merged.bricks.size() == 4);
-            CHECK(merged.coverage.size() == 1 && merged.coverage[0] == 0b10011);
-            CHECK(merged.cells[0] == 0 && merged.cells[1] == 1 && merged.cells[4] == ~0u);
+            CHECK(merged.Valid() && merged.probes.size() == sharedCount && merged.bricks.size() == 4);
+            CHECK(merged.BaseCount() == 20 && merged.BaseCellCount() == 3 && merged.CoarseTileCount() == 2);
+            CHECK(merged.BaseCellAt({2, 0, 0}) == ~0u && merged.BaseCellAt({4, 0, 0}) == 2);
+            CHECK(merged.cells[0] == 0 && merged.cells[1] == 1 && merged.cells[2] == ~0u);
             CHECK(merged.children.size() == 54 && merged.children[2] == 2 && merged.children[27] == 3);
             CHECK(merged.bricks[0].index[7] == merged.bricks[1].index[4]);
             CHECK(merged.bricks[2].index[7] == merged.bricks[3].index[4]);
-            CHECK(!merged.ProbeValid(3) && merged.ProbeValid(4));
+            CHECK(merged.BaseCorner(0, {1, 0, 0}) == merged.BaseCorner(1, {0, 0, 0}));
             Vector<unsigned char> encoded(GLOBAL_ALLOC);
             CHECK(EncodeProbeVolume(merged, bytes) && DecodeProbeVolume(bytes, reordered));
-            CHECK(reordered.coverage == merged.coverage);
+            CHECK(reordered.sparse->origins == merged.sparse->origins);
             std::ranges::reverse(boxes);
             CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, reordered, error));
             CHECK(EncodeProbeVolume(reordered, encoded) && encoded == bytes);
-            --cfg.maxProbes;
-            ProbeBake overBudget;
-            CHECK(!overBudget.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, error));
-            CHECK(!overBudget.Active() && error.find("budget") != String::npos);
+            // Even the lower bound on the mandatory lattice exceeds the 1 GiB file.
+            auto huge = cfg;
+            huge.grid = {float3(0), float3(30), uint3(31)};
+            ProbePlacement required{huge.grid, 2, 2};
+            huge.regions = {&required, 1};
+            ProbeBake oversized;
+            CHECK(!oversized.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, huge, error));
+            CHECK(!oversized.Active() && error.find("1 GiB FAPV") != String::npos);
+
+            // A logical lattice larger than 2^32 vertices must have the same
+            // storage as the three occupied cells above.
+            boxes[1] = {{float3(-4000), float3(-3999)}, 0, 0};
+            cfg.grid = {float3(-4000), {2, 1, 1}, {4003, 4002, 4002}};
+            cfg.precomputeRadianceTransfer = true;
+            cfg.guide = ProbeGuide::Receiver;
+            cfg.surfaceCache = cfg.collectDebug = true;
+            auto stats = ProbeBaseLayout(cfg);
+            CHECK(!cfg.grid.Size() && stats.probes == 20 && stats.cells == 3 && stats.tiles == 2);
+            FProbeDebug sparseDebug;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error, &sparseDebug),
+                      "{}", error);
+            CHECK(std::abs(sparseDebug.invCellSize - 18.f) < 1e-4f); // Half a 9x step, independent of the gap.
+            CHECK(merged.Valid() && merged.probes.size() == sharedCount && merged.bricks.size() == 4);
+            CHECK(merged.BaseCellAt(uint3(0)) == 0 && merged.BaseCellAt(uint3(4000)) == 1);
+            CHECK(merged.BaseCellAt(uint3(1)) == ~0u && merged.BaseCellAt(uint3(2000)) == ~0u);
+            CHECK(merged.BaseCellAt({4001, 4000, 4000}) == 2 && merged.cells[0] == ~0u);
+            CHECK(EncodeProbeVolume(merged, encoded) && DecodeProbeVolume(encoded, reordered));
+            CHECK(reordered.sparse->vertices == merged.sparse->vertices && reordered.CoarseTileCount() == 2);
+            CHECK(!DecodeProbeVolume({encoded.data(), 155}, reordered));
+            // Reject duplicate or out-of-bounds origins before accepting any indices.
+            std::memcpy(encoded.data() + 156 + sizeof(uint3), encoded.data() + 156, sizeof(uint3));
+            CHECK(!DecodeProbeVolume(encoded, reordered));
+            std::memset(encoded.data() + 156, 0xff, sizeof(uint3));
+            CHECK(!DecodeProbeVolume(encoded, reordered));
+            cfg.surfaceCache = cfg.collectDebug = cfg.precomputeRadianceTransfer = false;
+            cfg.guide = ProbeGuide::Uniform;
 
             // Exact contact with a neighboring third must not force another brick.
             boxes[0] = {{{0, 0, 0}, float3(1.f / 3.f)}, 2, 2};
             cfg.regions = {boxes, 1};
             cfg.grid = {{0, 0, 0}, {1, 1, 1}, {2, 2, 2}};
-            cfg.maxProbes = 8 + 56 + 56;
             CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
             CHECK(merged.bricks.size() == 2 && merged.children.size() == 27 && merged.children[0] == 1);
 
@@ -4229,10 +4323,10 @@ namespace ProbeExample
             cfg.grid = {{0, 0, 0}, {3, 1, 3}, {4, 2, 4}};
             cfg.adaptive = false;
             CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
-            CHECK(merged.coverage.size() == 1 && merged.coverage[0] == 0b011111110);
-            cfg.maxProbes = cfg.grid.Size() - 1;
-            CHECK(!overBudget.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, error));
-            CHECK(!overBudget.Active() && error.find("base grid") != String::npos);
+            CHECK(merged.BaseCount() == 28 && merged.BaseCellCount() == 7);
+            for (uint32_t i = 0; i < 9; ++i)
+                CHECK((merged.BaseCellAt({i % 3, 0, i / 3}) != ~0u) == (i > 0 && i < 8));
+            CHECK(merged.bricks.empty() && merged.probes.size() == merged.BaseCount());
         }
         ProbeBake job;
         CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, error));
@@ -4290,7 +4384,6 @@ namespace ProbeExample
             spatial.contributors = {};
             spatial.samples = 256;
             spatial.adaptive = spatial.visibility = true;
-            spatial.maxProbes = spatial.grid.Size() + 256;
             FProbeVolume reference, result;
             CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, spatial, reference, error));
             ProbeBake async(ProbeBake::Execution::Async);
@@ -4494,7 +4587,6 @@ namespace ProbeExample
             cfg.samples = 1025;
             cfg.adaptive = true;
             cfg.subdivisionLevels = 2;
-            cfg.maxProbes = 512;
             cfg.guide = ProbeGuide::Receiver;
             FProbeVolume guided, relit;
             FProbeDebug stats;
@@ -4786,11 +4878,10 @@ namespace ProbeExample
                          mat3_cast(angleAxis(radians(45.f), float3(0, 1, 0)))};
         settings.adaptive = true;
         settings.subdivisionLevels = 2;
-        settings.maxProbes = 512;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error, &debug));
         CHECK(debug.leafCells == 1 + 26 * b.bricks.size() && debug.uncoveredCells == debug.leafCells);
         CHECK(debug.disagreeingCells == 0 && debug.relocations.size() == b.probes.size());
-        CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() > 1 && b.probes.size() <= 512);
+        CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() == 28 && b.probes.size() == 1000);
         CHECK(b.cellVisibility.size() == 1 + 27 * b.bricks.size());
         CHECK(std::ranges::all_of(b.validity, [](auto bits) { return bits == 0; }));
         CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27 &&
@@ -4800,6 +4891,8 @@ namespace ProbeExample
         CheckEmissivePlacement(ctx, gpu, box);
         CheckSkyLipPlacement(ctx, gpu, box);
         CheckBeamPlacement(ctx, gpu, box);
+        CheckColumnPlacement(ctx, gpu, box, .2f); // All eight octant centers inside.
+        CheckColumnPlacement(ctx, gpu, box, .1f); // Centers outside, rays cross the column.
         CheckLightSelection(ctx, gpu, box);
         CheckBakeViewLights(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);

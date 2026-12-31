@@ -15,7 +15,7 @@ namespace ProbeVisibility
     {
         auto c = Unflatten(corner, uint3(2));
         if (cell < v.cells.size())
-            return Linear(Unflatten(cell, v.grid.counts - 1u) + c, v.grid.counts);
+            return v.BaseCorner(cell, c);
         auto i = cell - uint32_t(v.cells.size());
         return v.bricks[i / 27].index[Linear(Unflatten(i % 27, uint3(3)) + c, uint3(4))];
     }
@@ -86,21 +86,24 @@ namespace ProbeVisibility
         }
     }
 
-    inline void PackFaces(FProbeVolume& v, Span<const FaceMasks> flips)
+    inline bool PackFaces(FProbeVolume& v, Span<const FaceMasks> flips)
     {
         auto& words = v.sharedFaces;
         words.assign(flips.size(), 0u);
         for (size_t cell = 0; cell < flips.size(); ++cell)
         {
-            const auto first = uint32_t(words.size());
+            const auto first = words.size();
             for (uint32_t i = 0; i < 6; ++i)
                 if (auto mask = flips[cell][i])
                 {
-                    words[cell] |= (first << 6) | (1u << i);
+                    // Each header uses the low six bits for side flags.
+                    if (first > (UINT32_MAX >> 6)) return false;
+                    words[cell] |= (uint32_t(first) << 6) | (1u << i);
                     words.push_back(uint32_t(mask));
                     words.push_back(uint32_t(mask >> 32));
                 }
         }
         if (words.size() == flips.size()) words.clear();
+        return true;
     }
 } // namespace ProbeVisibility

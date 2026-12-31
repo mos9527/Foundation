@@ -61,6 +61,8 @@ namespace Editor
         }
         lightGizmoUploads.clear();
         probeUploads.clear();
+        blockUploads.clear();
+        probeBlocks.clear();
         metricUpload.Reset();
         probeMarkers.clear();
         selectionUploads.clear();
@@ -393,6 +395,8 @@ namespace Editor
                     cmd->EndGraphics();
                 });
         }
+        if (bakeMode == BakeMode::APV)
+            AddProbeBlockPass(final, overlay);
         AddLightGizmoPass(final, overlay, sampler, scene);
         if (bakeMode == BakeMode::APV && res.probeVolumeBuffer != kInvalidHandle)
             AddProbeGizmoPass(final, overlay, res);

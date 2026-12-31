@@ -798,7 +798,7 @@ namespace Editor
                 auto payload = r.take(size_t(size));
                 if (!DecodeProbeVolume(payload.Bytes(), *field, payload))
                 {
-                    error = "Invalid cooked diffuse probe field.";
+                    error = "Invalid cooked diffuse probe field. Rebake probes and recook the scene.";
                     return false;
                 }
                 probeDocument.settings.Adopt(*field);

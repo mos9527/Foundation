@@ -61,7 +61,8 @@ String DemoScene::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& a
         args("absolute-training-tolerance", ProbeBakeSettings::DefaultAbsoluteTrainingTolerance) >> settings.absoluteTrainingTolerance;
         args("seed", 0) >> settings.seed;
         args("levels", rotunda ? 2 : 1) >> settings.subdivisionLevels;
-        args("budget", rotunda ? 40960 : 0) >> settings.maxProbes;
+        if (args["budget"] || args.params().contains("budget"))
+            return "The APV --budget option was removed. Use --levels to control local subdivision.";
 
         // Center the baked arc at noon, then preview at the requested sun angle.
         Commit(settings.sunHalfArc ? 0.f : angle);

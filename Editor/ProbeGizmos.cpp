@@ -108,6 +108,41 @@ namespace Editor
             });
     }
 
+    void CameraView::AddProbeBlockPass(ResourceHandle target, RendererOutputs const& out)
+    {
+        blockUploads.resize(graph->GetFrameSwaps());
+        graph->CreatePass(
+            "Probe occupancy", RHIDeviceQueueType::Graphics, 0,
+            [=, this](PassHandle p, Renderer* g)
+            {
+                BindOverlay(p, g, target, "Data/Shaders/EditorProbeOccupancy.spv");
+                g->BindTextureSRV(p, out.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                                  {.format = RHIResourceFormat::D32SignedFloat,
+                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                g->BindBufferUniform(p, out.globalUBO,
+                                     RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader,
+                                     "globalParams");
+                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(ProbeBlockPush));
+                g->BindVertexInput(
+                    p, {.bindings = {{{sizeof(ProbeBlock), true}}},
+                        .attributes = {{{.location = 0, .offset = offsetof(ProbeBlock, center),
+                                         .format = RHIResourceFormat::R32G32B32A32SignedFloat},
+                                        {.location = 1, .offset = offsetof(ProbeBlock, color),
+                                         .format = RHIResourceFormat::R8G8B8A8Unorm},
+                                        {.location = 2, .offset = offsetof(ProbeBlock, faces),
+                                         .format = RHIResourceFormat::R32Uint}}}});
+                g->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone},
+                                          {.depthTest = false, .depthWrite = false});
+            },
+            [this](PassHandle p, Renderer* g, RHICommandList* cmd)
+            {
+                if (probeBlocks.empty()) return;
+                g->CmdSetPipeline(p, cmd);
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, blockPush);
+                DrawGizmoInstances(p, g, cmd, probeBlocks, blockUploads, 36);
+            });
+    }
+
     void CameraView::AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& res)
     {
         probeUploads.resize(graph->GetFrameSwaps());
@@ -150,7 +185,7 @@ namespace Editor
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
                                       ProbeGizmoPush{float2(displayExtent.x, displayExtent.y), probeRadius,
                                                      probeSphereExposure});
-                DrawGizmoQuads(p, g, cmd, probeMarkers, probeUploads);
+                DrawGizmoInstances(p, g, cmd, probeMarkers, probeUploads);
             });
     }
 
@@ -185,6 +220,84 @@ namespace Editor
             draw->AddText({x + UI::Pixels(25), y + 2 * h}, IM_COL32(187, 191, 196, 255), "Gray = no data");
         }
 
+        void DrawOccupancy(CameraView& view, FProbeVolume const& field, int level, float opacity, float distance)
+        {
+            if (opacity <= 0) return;
+            const auto& grid = field.grid;
+            const auto step = grid.Step();
+            const auto inv = inverse(grid.axes);
+            const float3 eye(view.ubo.camPosition);
+            const float3 localEye = (inv * eye - grid.lower) / step;
+            const auto& camera = view.ubo.view;
+            const bool ortho = view.ubo.cameraProjection == uint32_t(CameraProjection::Orthographic);
+            const float3 back(camera[0].z, camera[1].z, camera[2].z);
+            const float3 localBack = inv * back;
+            const float3 reach = distance / (grid.FaceDistances() * step);
+            const int alpha = int(opacity * 255 + .5f);
+            view.blockPush = {float4(grid.axes[0] * (.5f * step.x), 0),
+                              float4(grid.axes[1] * (.5f * step.y), 0),
+                              float4(grid.axes[2] * (.5f * step.z), 0),
+                              float2(view.displayExtent.x, view.displayExtent.y)};
+
+            auto block = [&](float3 origin, float scale, ImU32 color)
+            {
+                float3 center = origin + .5f * scale;
+                float3 delta = localEye - center;
+                if (any(greaterThan(abs(delta), reach + .5f * scale))) return;
+                const float3 closest = clamp(delta, float3(-.5f * scale), float3(.5f * scale));
+                float3 d = grid.axes * ((delta - closest) * step);
+                if (dot(d, d) > distance * distance) return;
+                // Blend once per box. When inside a box its exit faces are visible.
+                float3 toward = ortho ? localBack : delta;
+                float plane = ortho ? 0.f : .5f * scale;
+                uint32_t faces = 0;
+                for (int a = 0; a < 3; ++a)
+                    if (abs(toward[a]) > plane)
+                        faces |= 1u << (2 * a + (toward[a] > 0));
+                view.probeBlocks.push_back({grid.axes * (grid.lower + center * step), scale, color,
+                                            faces ? faces : 63u});
+            };
+            if (level == 0)
+            {
+                // A tile can straddle the lower grid bound. Subtract the phase
+                // in signed space and show its entire allocated footprint.
+                auto phase = field.sparse->phase;
+                for (auto const& tile : field.sparse->tileCells)
+                {
+                    uint32_t cells = 0, first = ~0u;
+                    for (auto id : tile)
+                        if (id != ~0u)
+                        {
+                            ++cells;
+                            first = id;
+                        }
+                    if (!cells) continue;
+                    uint3 start = (field.BaseCellPosition(first) + phase) / 3u * 3u;
+                    block(float3(start) - float3(phase), 3.f, IM_COL32(35, 72 + 160 * cells / 27, 255, alpha));
+                }
+            }
+            else if (!field.bricks.empty())
+            {
+                // Keep parent blocks faint when viewing their children through them.
+                const int parentAlpha = level == 3 ? int(.4f * alpha + .5f) : alpha;
+                for (uint32_t i = 0; i < field.cells.size(); ++i)
+                {
+                    uint32_t parent = field.cells[i];
+                    if (parent == ~0u) continue;
+                    float3 p(field.BaseCellPosition(i));
+                    if (level != 2)
+                        block(p, 1.f, IM_COL32(255, 141, 35, parentAlpha));
+                    if (level == 1 || field.children.empty()) continue;
+                    for (uint32_t j = 0; j < 27; ++j)
+                        if (field.children[27 * parent + j] != ~0u)
+                            block(p + float3(j % 3, j / 3 % 3, j / 9) / 3.f, 1.f / 3, IM_COL32(46, 243, 128, alpha));
+                }
+            }
+            auto depth = [&](float3 p) { return ortho ? dot(eye - p, back) : dot(p - eye, p - eye); };
+            std::sort(view.probeBlocks.begin(), view.probeBlocks.end(),
+                      [&](auto& a, auto& b) { return depth(a.center) > depth(b.center); });
+        }
+
         // Each lattice edge is a single wire, even across the shared faces of adjacent bricks.
         void DrawField(CameraView& view, FProbeVolume const& field, FProbeDebug const* debug, bool spheres, bool bricks, float distance)
         {
@@ -198,7 +311,7 @@ namespace Editor
             const float limit = distance * distance;
             const auto vp = view.ubo.proj * view.ubo.view;
             const bool matrix = IsMatrixProjection(view.ubo.cameraProjection);
-            const auto base = grid.Size();
+            const auto base = field.BaseCount();
             Vector<uint8_t> seen(GLOBAL_ALLOC);
             if (spheres)
                 seen.resize(field.probes.size() - base);
@@ -244,7 +357,8 @@ namespace Editor
             };
             auto brickAt = [&](uint3 c)
             {
-                return field.cells.empty() ? ~0u : field.cells[c.x + cells.x * (c.y + cells.y * c.z)];
+                auto i = field.BaseCellAt(c);
+                return field.cells.empty() || i == ~0u ? ~0u : field.cells[i];
             };
             // Include the preceding cell and the baker's relocation margin along each axis.
             auto bound = [&](float3 d)
@@ -254,36 +368,26 @@ namespace Editor
             uint3 lo = bound(-gridRadius);
             lo -= min(lo, uint3(1));
             uint3 hi = min(bound(gridRadius) + 2u, cells);
-            for (uint32_t z = lo.z; z <= hi.z; ++z)
-            for (uint32_t y = lo.y; y <= hi.y; ++y)
-            for (uint32_t x = lo.x; x <= hi.x; ++x)
+            for (uint32_t id = 0; id < base; ++id)
             {
-                uint3 c{x, y, z};
+                uint3 c = field.sparse->vertices[id];
+                if (any(lessThan(c, lo)) || any(greaterThan(c, hi))) continue;
                 float3 p = first + float3(c) * step;
-                // A vertex or edge can belong to any touching base cell.
-                // Omit the unused lattice between disjoint placements.
-                uint32_t edges = 7;
-                if (!field.coverage.empty())
+                if (spheres)
+                    marker(id, p);
+                if (bricks)
                 {
-                    edges = 0;
-                    bool used = false;
-                    for (uint32_t k = 0; k < 8; ++k)
+                    // Only draw edges belonging to at least one occupied cell.
+                    uint32_t edges = 0;
+                    for (uint32_t k = 0; k < 8 && edges != 7; ++k)
                     {
                         uint3 cell = c - uint3(k & 1, (k >> 1) & 1, k >> 2);
-                        if (any(greaterThanEqual(cell, cells))) continue;
-                        uint32_t id = cell.x + cells.x * (cell.y + cells.y * cell.z);
-                        if (!field.CellCovered(id)) continue;
-                        used = true;
-                        edges |= 7u ^ k;
+                        if (field.BaseCellAt(cell) != ~0u) edges |= 7u ^ k;
                     }
-                    if (!used) continue;
-                }
-                if (spheres)
-                    marker(x + n.x * (y + n.y * z), p);
-                if (bricks)
                     for (int a = 0; a < 3; ++a)
-                        if (c[a] < cells[a] && (edges & (1u << a)))
+                        if (edges & (1u << a))
                             line(p, a, IM_COL32(62, 159, 255, 180));
+                }
                 if (any(greaterThanEqual(c, cells)))
                     continue;
                 auto brick = brickAt(c);
@@ -356,6 +460,7 @@ namespace Editor
     {
         auto& view = views.at(index);
         view.probeMarkers.clear();
+        view.probeBlocks.clear();
         if (view.bakeMode == BakeMode::Unlit)
             return false;
         for (auto const& c : scene->components)
@@ -397,6 +502,8 @@ namespace Editor
             HeatLegend(origin, size, mode, activeProbes->paths, debug->targetCacheRSE);
         else if (color)
             HeatLegend(origin, size, color, activeProbes->paths, debug->targetCacheRSE);
+        if (activeProbes && showProbeOccupancy)
+            DrawOccupancy(view, *activeProbes, probeBlockLevel, probeBlockOpacity, probeDistance);
         if (activeProbes && (showProbeSpheres || showProbeBricks))
         {
             view.probeSphereExposure = std::exp2(probeSphereEV);

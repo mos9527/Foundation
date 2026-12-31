@@ -16,10 +16,10 @@ namespace VolumeExample
 
     struct BakeQuality
     {
-        uint32_t axisProbes, maxProbes, levels, samples, bounces;
+        uint32_t axisProbes, levels, samples, bounces;
     };
-    inline constexpr BakeQuality kHighBake{19, 20480, 2, 32768, 6};
-    inline constexpr BakeQuality kFastBake{10, 2400, 1, 4096, 4};
+    inline constexpr BakeQuality kHighBake{19, 2, 32768, 6};
+    inline constexpr BakeQuality kFastBake{10, 1, 4096, 4};
 
     struct Cornell
     {

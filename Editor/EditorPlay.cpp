@@ -249,6 +249,7 @@ namespace Editor
                 ImGui::GetWindowDrawList()->AddImage(v.image, p, viewport.Max);
             v.lightGizmos.clear();
             v.probeMarkers.clear();
+            v.probeBlocks.clear();
             if (game->showGizmos && !still)
             {
                 // Project against this frame's pose before Render builds its jittered UBO.

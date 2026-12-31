@@ -177,7 +177,8 @@ namespace
                                    .precomputeRadianceTransfer = false, .surfaceCache = false};
         args("samples", 512) >> settings.samples;
         args("seed", 0) >> settings.seed;
-        args("budget", 16384) >> settings.maxProbes;
+        if (args["budget"] || args.params().contains("budget"))
+            return "The APV --budget option was removed. Use --levels to control local subdivision.";
         args("levels", 2) >> settings.subdivisionLevels;
         FProbeVolume field;
         FProbeDebug debug;

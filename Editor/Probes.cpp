@@ -225,7 +225,6 @@ namespace Editor
                 .surfaceCache = settings.surfaceCache,
                 .lightSamplerMode = settings.lightSamplerMode,
                 .subdivisionLevels = uint32_t(layout.levels),
-                .maxProbes = settings.maxProbes,
                 .sunHalfArc = settings.sunHalfArc};
     }
 
@@ -588,7 +587,7 @@ namespace Editor
             importingProbe = true;
         }
         else
-            error = Format("Invalid or unreadable probe file {}", path);
+            error = Format("Cannot load {}. Expected FAPV v{}. Rebake older fields.", path, FProbeVolume::FormatVersion);
     }
 
     void Workspace::FitProbeGrid()
@@ -619,9 +618,10 @@ namespace Editor
         if (SelectedProbe().grid.lower == float3(0) && SelectedProbe().grid.upper == float3(0))
             FitProbeGrid();
         bakingLayout = scene->ProbeLayout(&draftProbe);
-        if (!bakingLayout.grid.Size() || (scene->probes.maxProbes && scene->probes.maxProbes < bakingLayout.grid.Size()))
+        auto base = ProbeBaseLayout(ProbeSettings(scene->probes, bakingLayout)).probes;
+        if (!base)
         {
-            error = "Check the visible probe volumes, scene spacing and probe cap before baking.";
+            error = "Check visible bounds and spacing. The base field must fit in a 1 GiB FAPV file.";
             showProbes = true;
             return;
         }
@@ -652,9 +652,9 @@ namespace Editor
             if (!ImGui::BeginPopup("APV"))
                 return;
         }
-        const char* labels[] = {"Bake bounds", "Probe spheres", "Brick grid"};
-        bool* flags[] = {&showProbeBounds, &showProbeSpheres, &showProbeBricks};
-        for (int i = 0; i < 3; ++i)
+        const char* labels[] = {"Bake bounds", "Probe spheres", "Brick grid", "Occupancy"};
+        bool* flags[] = {&showProbeBounds, &showProbeSpheres, &showProbeBricks, &showProbeOccupancy};
+        for (int i = 0; i < std::size(flags); ++i)
         {
             auto& enabled = *flags[i];
             if (compact)
@@ -695,13 +695,19 @@ namespace Editor
                 for (auto c : {at(.5f,.3f), at(.31f,.64f), at(.69f,.64f)})
                     draw->AddCircleFilled(c, .145f * side, ink, 16);
             }
-            else
+            else if (i == 2)
             {
                 draw->AddRect(at(.18f,.18f), at(.82f,.82f), ink, 0, 0, UI::Pixels(1.2f));
                 line(.5f,.18f,.5f,.82f);
                 line(.18f,.5f,.82f,.5f);
                 line(.5f,.34f,.82f,.34f);
                 line(.66f,.18f,.66f,.5f);
+            }
+            else
+            {
+                draw->AddQuadFilled(at(.5f,.12f), at(.81f,.29f), at(.5f,.46f), at(.19f,.29f), ink);
+                draw->AddQuadFilled(at(.17f,.36f), at(.46f,.52f), at(.46f,.84f), at(.17f,.68f), ink);
+                draw->AddQuadFilled(at(.83f,.36f), at(.54f,.52f), at(.54f,.84f), at(.83f,.68f), ink);
             }
             if (enabled)
                 draw->AddLine(at(.03f,.97f), at(.97f,.97f), ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), UI::Pixels(2));
@@ -941,6 +947,10 @@ namespace Editor
                         activeProbes->cellVisibility.empty() ? "" : ", octant visibility");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
+            size_t parents = activeProbes->children.empty() ? activeProbes->bricks.size() :
+                activeProbes->children.size() / 27;
+            ImGui::TextDisabled("%u base tiles    %zu at 3x    %zu at 9x", activeProbes->CoarseTileCount(), parents,
+                                activeProbes->bricks.size() - parents);
             if (!activeProbes->sharedFaces.empty())
                 ImGui::TextDisabled("Shared face visibility    %.1f KiB", activeProbes->sharedFaces.size() / 256.);
             if (auto debug = FindProbeDebug(activeProbes); debug && debug->leafCells)
@@ -1022,10 +1032,22 @@ namespace Editor
         ImGui::Checkbox("Probe spheres", &showProbeSpheres);
         ImGui::SameLine();
         ImGui::Checkbox("Brick grid", &showProbeBricks);
+        ImGui::Checkbox("Occupancy", &showProbeOccupancy);
+        ImGui::SetItemTooltip("Show allocated blocks from the current bake, including partially filled base tiles.");
         if (activeProbes && !scene->ProbeGridMatches())
             ImGui::TextWrapped("Placement changed. Lighting and gizmos still use the last scene bake.");
-        if (showProbeSpheres || showProbeBricks)
+        if (showProbeSpheres || showProbeBricks || showProbeOccupancy)
         {
+            if (showProbeOccupancy)
+            {
+                UI::ModeButtons("Blocks", probeBlockLevel, {"Base tiles", "3x", "9x", "3x + 9x"});
+                ImGui::SliderFloat("Opacity", &probeBlockOpacity, 0.f, 1.f, "%.2f");
+                ImGui::SetItemTooltip("Opacity per block. In the combined view, 3x blocks use 40%% of this value.");
+                if (!probeBlockLevel)
+                    ImGui::TextWrapped("Blue to cyan shows 1 to 27 occupied cells per base tile. Empty tiles are hidden.");
+                else
+                    ImGui::TextWrapped("Orange shows 3x bricks and green shows 9x bricks. One block per allocated brick.");
+            }
             ImGui::DragFloat("Draw distance", &probeDistance, .25f, .1f, 10000.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
             if (showProbeSpheres)
             {
@@ -1114,7 +1136,13 @@ namespace Editor
         ImGui::SetItemTooltip("Anchor the lattice at world zero and snap the union of visible boxes outward to whole cells.");
         auto layout = scene->ProbeLayout(&draftProbe);
         auto& lattice = layout.grid;
-        if (lattice.Size())
+        const auto statsHash = FNV1a64(layout.hash, s.visibility, s.precomputeRadianceTransfer, s.sunHalfArc > 0);
+        if (probeStatsHash != statsHash)
+        {
+            probeStatsHash = statsHash;
+            probeStats = ProbeBaseLayout(ProbeSettings(s, layout));
+        }
+        if (lattice.ValidBounds())
             ImGui::Text("%zu visible volumes    %u x %u x %u", layout.regions.size(), lattice.counts.x,
                         lattice.counts.y, lattice.counts.z);
         int samples = int(s.samples), bounces = int(s.bounces);
@@ -1159,9 +1187,6 @@ namespace Editor
         }
         if (ImGui::SliderInt("Bounces", &bounces, 1, 8))
             s.bounces = uint32_t(bounces);
-        int budget = int(s.maxProbes);
-        if (ImGui::InputInt("Probe cap (0 = 4x)", &budget))
-            s.maxProbes = uint32_t(std::clamp(budget, 0, 1 << 20));
         if (layout.levels)
             s.visibility = true;
         else
@@ -1244,27 +1269,14 @@ namespace Editor
         ImGui::EndDisabled();
         if (!s.precomputeRadianceTransfer && !s.adaptiveGather)
             ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
-        uint32_t cap = std::min(1u << 20, s.maxProbes ? s.maxProbes : lattice.Size() * 4);
-        if (!layout.levels) cap = std::min(cap, lattice.Size());
-        auto bytes = sizeof(FProbeSH) +
-            (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
-        auto dims = lattice.Size() ? lattice.counts - 1u : uint3(0);
-        uint32_t cells = dims.x * dims.y * dims.z;
-        double payload = double(cap) * bytes;
-        if (s.visibility || layout.levels)
-            payload += (cells + (cap + 31) / 32) * sizeof(uint32_t);
-        if (layout.levels)
-        {
-            uint32_t bricks = std::min(cells * (layout.levels == 2 ? 28u : 1u), cap / 8);
-            payload += bricks * sizeof(FProbeBrick) + (cells + 27 * bricks) * sizeof(FProbeCellVisibility);
-            if (layout.levels == 2)
-                payload += std::min(cells, bricks) * 27 * sizeof(uint32_t);
-        }
-        ImGui::Text("%u base probes, up to %.2f MiB", lattice.Size(), payload / 1048576.);
+        auto storage = ProbeSettings(s, layout).BaseStorage(probeStats.probes, probeStats.cells);
+        ImGui::Text("%u covered cells    %u base tiles", probeStats.cells, probeStats.tiles);
+        ImGui::Text("%u base probes, %.2f MiB before refinement", probeStats.probes, storage.PayloadBytes() / 1048576.);
+        ImGui::SetItemTooltip("Base payload excludes local refinements, shared-face corrections and GPU atlas packing.");
         if (before != s || previousRegion != region)
             RecordProbeEdit(presetChanged ? "Apply probe bake preset" : "Edit probe volume");
         bool rt = device->GetCapabilities().raytracingInline;
-        ImGui::BeginDisabled(!CanBakeProbes() || !lattice.Size() || cap < lattice.Size());
+        ImGui::BeginDisabled(!CanBakeProbes() || !probeStats.probes);
         if (ImGui::Button("Bake scene"))
             RequestProbeBake();
         ImGui::EndDisabled();
@@ -1314,24 +1326,15 @@ namespace Editor
             ImGui::TextWrapped("Baking requires ray queries. You can load a saved field here.");
         else if (playing)
             ImGui::TextUnformatted("Pause playback to bake.");
-        else if (cap < lattice.Size())
-            ImGui::TextWrapped("Increase the probe cap or base spacing to fit the base grid.");
-        else if (!lattice.Size())
-            ImGui::TextWrapped("Check visible bounds and spacing. The scene grid must fit 1,048,576 probes.");
+        else if (!probeStats.probes)
+            ImGui::TextWrapped("Check visible bounds and spacing. The base field must fit in a 1 GiB FAPV file.");
         ImGui::End();
     }
 
-    void Workspace::PublishProbes()
+    void Workspace::PublishProbes(ProbeVolumeHandle next)
     {
         auto& field = scene->probes.field;
-        if (publishedProbes == field) return;
         auto& gpu = *scene->gpu;
-        ProbeVolumeHandle next;
-        if (field && gpu.Upload(*field, next) != GPUScene::Result::Ready)
-        {
-            error = "Could not upload the scene probe field.";
-            return;
-        }
         auto old = scene->probeHandle;
         scene->probeHandle = next;
         publishedProbes = field;
@@ -1424,6 +1427,16 @@ namespace Editor
         }
         if (!requestProbeBake)
             bakingProbes.reset();
+        ProbeVolumeHandle next;
+        auto upload = [&](FProbeVolume const& field)
+        {
+            auto result = scene->gpu->Upload(field, next);
+            if (result == GPUScene::Result::Ready) return true;
+            error = result == GPUScene::Result::OutOfMemory
+                ? "The probe atlas exceeds GPU memory, 3D texture or upload limits."
+                : "Could not upload the scene probe field.";
+            return false;
+        };
         if (pendingProbes || clearProbes)
         {
             FinishEdit();
@@ -1438,6 +1451,13 @@ namespace Editor
                     return;
                 }
                 pendingProbes->sourceHash = key;
+                // Validate GPU capacity before changing the document, settings or undo history.
+                if (!upload(*pendingProbes))
+                {
+                    pendingProbes.reset();
+                    if (baking) jobTimer.Pause();
+                    return;
+                }
                 if (imported)
                 {
                     if (scene->probeRegions.empty())
@@ -1471,7 +1491,12 @@ namespace Editor
             clearProbes = false;
             FinishEdit();
         }
-        PublishProbes();
+        if (publishedProbes != probes.field)
+        {
+            // A restored document or undo can also supply a different field.
+            if (!next.IsValid() && probes.field && !upload(*probes.field)) return;
+            PublishProbes(next);
+        }
         if (baking)
         {
             jobTimer.Pause();

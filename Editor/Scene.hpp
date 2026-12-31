@@ -243,7 +243,7 @@ namespace Editor
     struct SceneProbes
     {
         float spacing{2.f};
-        uint32_t samples{ProbePresets::Balanced.gather}, trainingSamples{}, bounces{4}, maxProbes{32768};
+        uint32_t samples{ProbePresets::Balanced.gather}, trainingSamples{}, bounces{4};
         bool adaptiveGather{};
         ProbeGuide guide{ProbeBakeSettings::DefaultGuide};
         float targetGatherRSE{.01f};

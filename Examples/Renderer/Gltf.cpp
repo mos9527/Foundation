@@ -81,21 +81,25 @@ namespace
             auto [ptr, ec] = std::from_chars(text.data(), end, value);
             return ec == std::errc{} && ptr == end;
         };
+        if (args["budget"] || args.params().contains("budget"))
+        {
+            error = "The APV --budget option was removed. Use --spacing and --levels to control local subdivision.";
+            return false;
+        }
         if (!read("spacing", spacing) || !std::isfinite(spacing) || spacing <= 0 ||
             !read("levels", settings.subdivisionLevels) || settings.subdivisionLevels > 2 ||
-            !read("budget", settings.maxProbes) || settings.maxProbes > (1u << 20) ||
             !read("samples", settings.samples) || !settings.samples || settings.samples > (1u << 20) ||
             !read("bounces", settings.bounces) || settings.bounces > 16)
         {
-            error = "Use positive --spacing in metres, --levels=0..2, --budget=0..1048576, "
+            error = "Use positive --spacing in metres, --levels=0..2, "
                     "--samples=1..1048576 and --bounces=0..16.";
             return false;
         }
         settings.grid.SetSpacing(spacing);
         auto base = settings.grid.Size();
-        if (!base || (settings.maxProbes && base > settings.maxProbes))
+        if (!base)
         {
-            error = "Invalid APV grid or base grid exceeds the probe budget. Increase --spacing or --budget.";
+            error = "Invalid or oversized APV grid. Increase --spacing.";
             return false;
         }
         settings.visibility = true;
@@ -371,7 +375,7 @@ int main(int argc, char** argv)
             "Usage: ExampleRenderer_Gltf [model.gltf|model.glb] [--gpu=N] [--frames=N] [one lighting command]\n"
             "  Omit the model to open a file picker. Lighting commands require a model path.\n"
             "  H toggles the renderer panel. R resets the view.\n"
-            "  --bake-apv=file.fapv [--spacing=metres] [--levels=0..2] [--budget=N] [--samples=N] [--bounces=N]\n"
+            "  --bake-apv=file.fapv [--spacing=metres] [--levels=0..2] [--samples=N] [--bounces=N]\n"
             "                       [--no-prt] [--no-surface-cache]\n"
             "  --load-apv=file.fapv  (use --frames=0 to verify without opening the viewer)\n"
             "  --bake-lightmap=file.flm [--unwrap | --grid] [--export=folder]\n"

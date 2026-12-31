@@ -183,8 +183,8 @@ namespace Editor
         float4 outlineColor{}, gridColor{};
         void BindOverlay(PassHandle pass, Renderer* renderer, ResourceHandle target, const char* shaderPath) const;
         template <class T>
-        void DrawGizmoQuads(PassHandle p, Renderer* g, RHICommandList* cmd, Vector<T> const& instances,
-                            Vector<RHIDeviceScopedHandle<RHIBuffer>>& uploads)
+        void DrawGizmoInstances(PassHandle p, Renderer* g, RHICommandList* cmd, Vector<T> const& instances,
+                            Vector<RHIDeviceScopedHandle<RHIBuffer>>& uploads, uint32_t vertices = 6)
         {
             // BeginExecute has waited for this slot, so other in-flight draws keep their buffer.
             auto& upload = uploads[g->GetSync()];
@@ -200,7 +200,7 @@ namespace Editor
             cmd->SetViewport(0, 0, displayExtent.x, displayExtent.y, 0, 1, true)
                 .SetScissor(0, 0, displayExtent.x, displayExtent.y)
                 .BindVertexBuffer(0, {{upload.Get()}}, {{0}})
-                .Draw(6, uint32_t(instances.size()));
+                .Draw(vertices, uint32_t(instances.size()));
             cmd->EndGraphics();
         }
         // One instanced quad per wire segment or icon. Only icons have an atlas rectangle.
@@ -216,6 +216,17 @@ namespace Editor
         float gizmoLineWidth{};
         void AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
                                Scene const& scene);
+        struct ProbeBlock
+        {
+            float3 center;
+            float scale;
+            ImU32 color;
+            uint32_t faces;
+        };
+        ProbeBlockPush blockPush{};
+        Vector<ProbeBlock> probeBlocks{GLOBAL_ALLOC};
+        Vector<RHIDeviceScopedHandle<RHIBuffer>> blockUploads{GLOBAL_ALLOC};
+        void AddProbeBlockPass(ResourceHandle target, RendererOutputs const& out);
         struct ProbeMarker
         {
             float3 position;

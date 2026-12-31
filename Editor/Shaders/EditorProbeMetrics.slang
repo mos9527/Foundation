@@ -56,7 +56,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
     GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
     float3 p = PositionAt(pixel, extent);
     float3 gridPosition = ProbeGridPosition(v,p);
-    if (!ProbeCovered(v,gridPosition)) return;
+    uint2 baseCell;
+    if (!ProbeCovered(v,gridPosition,baseCell)) return;
     float metric;
     if (display.mode >= 11)
         metric = SurfaceMetric(pixel, extent, p);
@@ -65,7 +66,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float3 n = unpackUnitOctahedralSnorm(RT1[pixel].xy * 2 - 1);
         ProbeBasis basis = {};
         float support;
-        float value = SampleVolume(v, gridPosition, p, n, basis, support).lighting.x;
+        float value = SampleVolume(v, baseCell, gridPosition, p, n, basis, support).lighting.x;
         metric = support > 0 ? value / support : -1;
     }
     ambient[pixel] = float4(ProbeHeat(metric),1);

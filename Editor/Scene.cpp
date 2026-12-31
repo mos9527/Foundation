@@ -1029,7 +1029,8 @@ namespace Editor
         layout.grid.lower = first * probes.spacing;
         layout.grid.upper = end * probes.spacing;
         const float3 dims = end - first;
-        if (!all(greaterThan(dims, float3(0))) || !all(lessThan(dims, float3(1 << 20)))) return {};
+        for (int a = 0; a < 3; ++a)
+            if (!(dims[a] > 0 && double(dims[a]) <= FProbeGrid::MaxIntervals)) return {};
         layout.grid.counts = uint3(dims) + 1u;
         std::sort(hashes.begin(), hashes.end());
         layout.hash = FNV1a64CombineBytes(FNV1a64(probes.spacing), hashes.data(), hashes.size() * sizeof(uint64_t));
@@ -1081,7 +1082,6 @@ namespace Editor
         adaptiveSampling = (v.bakeOptions & FProbeVolume::AdaptiveSamples) != 0;
         surfaceCache = (v.bakeOptions & FProbeVolume::SurfaceCache) != 0;
         lightSamplerMode = (v.bakeOptions & FProbeVolume::LightBVH) ? LightSampler::BVH : LightSampler::Uniform;
-        maxProbes = v.bakeOptions >> FProbeVolume::ProbeCapShift;
         visibility = !v.validity.empty();
         precomputeRadianceTransfer = !v.transfer.empty();
         sunHalfArc = degrees(v.sunHalfArc);

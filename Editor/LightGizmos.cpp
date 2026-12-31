@@ -52,7 +52,7 @@ namespace Editor
                 g->CmdBindDescriptorSet(p, cmd, "textures", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
                                       LightGizmoPush{gizmoIconRadius, gizmoLineWidth, atlas, float2(displayExtent.x, displayExtent.y)});
-                DrawGizmoQuads(p, g, cmd, lightGizmos, lightGizmoUploads);
+                DrawGizmoInstances(p, g, cmd, lightGizmos, lightGizmoUploads);
             });
     }
 
@@ -207,7 +207,7 @@ namespace Editor
         bool sunArc = view.bakeMode == BakeMode::APV && field && !field->sun.empty() && !scene->gpu->ProbeSunUnavailable();
         if (sunArc && field->AzimuthSun() && scene->environmentMap && scene->useEnvironmentMap &&
             scene->environmentSun.diameter > 0 && size.x > UI::Pixels(215) && size.y > UI::Pixels(260) &&
-            (showProbes || propertiesTab == PropertiesTab::Environment || showProbeBounds || showProbeSpheres || showProbeBricks))
+            (showProbes || propertiesTab == PropertiesTab::Environment || showProbeBounds || showProbeSpheres || showProbeBricks || showProbeOccupancy))
             sun = {-1, {origin.x + size.x - UI::Pixels(106), origin.y + size.y - UI::Pixels(117)}, true};
         if (!showLights && !showCameras && !showVolumes && !showProbeBounds && !objectPicker.Active())
             return -1;
@@ -279,7 +279,7 @@ namespace Editor
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
             if (sunArc && !field->AzimuthSun() && scene->IsProbeSun(entry) && length(float3(n.world[2])) > 0 &&
-                (highlighted || showProbes || showProbeBounds || showProbeSpheres || showProbeBricks))
+                (highlighted || showProbes || showProbeBounds || showProbeSpheres || showProbeBricks || showProbeOccupancy))
                 sun = {entry.node, screen};
             if (type == kGSLightTypePoint)
                 ring(center, float3(view.ubo.inverseView[0]) * light.params.x,

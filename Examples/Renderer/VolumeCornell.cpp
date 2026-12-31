@@ -178,7 +178,6 @@ namespace VolumeExample
                 settings.samples = quality.samples;
                 settings.bounces = quality.bounces;
                 settings.subdivisionLevels = quality.levels;
-                settings.maxProbes = quality.maxProbes;
                 String error;
                 auto start = SDL_GetTicksNS();
                 if (!BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, field, error))
